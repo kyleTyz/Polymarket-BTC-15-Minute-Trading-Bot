@@ -45,11 +45,14 @@ class CoinbaseDataSource:
     
     async def connect(self) -> bool:
         """
-        Connect to Coinbase API.
+        Connect to Coinbase API. Reuses existing session if active.
         
         Returns:
             True if connection successful
         """
+        if self.session and not self.session.is_closed:
+            return True
+
         try:
             self.session = httpx.AsyncClient(
                 base_url=self.base_url,
@@ -64,18 +67,20 @@ class CoinbaseDataSource:
             response = await self.session.get(f"/products/{self.product_id}")
             response.raise_for_status()
             
-            logger.info("✓ Connected to Coinbase API")
+            logger.info("✓ Connected to Coinbase API (new session)")
             return True
             
         except Exception as e:
             logger.error(f"Failed to connect to Coinbase: {e}")
             return False
     
-    async def disconnect(self) -> None:
-        """Close connection."""
-        if self.session:
+    async def disconnect(self, force: bool = False) -> None:
+        """
+        Close connection. Reused sessions are kept open unless force=True.
+        """
+        if force and self.session:
             await self.session.aclose()
-            logger.info("Disconnected from Coinbase API")
+            logger.info("Disconnected from Coinbase API (forced)")
     
     async def get_current_price(self) -> Optional[Decimal]:
         """
