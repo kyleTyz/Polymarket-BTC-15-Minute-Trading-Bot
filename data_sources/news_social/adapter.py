@@ -36,11 +36,14 @@ class NewsSocialDataSource:
     
     async def connect(self) -> bool:
         """
-        Connect to APIs.
+        Connect to APIs. Reuses existing session if active.
         
         Returns:
             True if connection successful
         """
+        if self.session and not self.session.is_closed:
+            return True
+
         try:
             self.session = httpx.AsyncClient(
                 timeout=30.0,
@@ -51,18 +54,20 @@ class NewsSocialDataSource:
             response = await self.session.get(self.sentiment_api_url)
             response.raise_for_status()
             
-            logger.info("✓ Connected to News/Social APIs")
+            logger.info("✓ Connected to News/Social APIs (new session)")
             return True
             
         except Exception as e:
             logger.error(f"Failed to connect to News APIs: {e}")
             return False
     
-    async def disconnect(self) -> None:
-        """Close connections."""
-        if self.session:
+    async def disconnect(self, force: bool = False) -> None:
+        """
+        Close connections. Reused sessions are kept open unless force=True.
+        """
+        if force and self.session:
             await self.session.aclose()
-            logger.info("Disconnected from News/Social APIs")
+            logger.info("Disconnected from News/Social APIs (forced)")
     
     async def get_fear_greed_index(self) -> Optional[Dict[str, Any]]:
         """
