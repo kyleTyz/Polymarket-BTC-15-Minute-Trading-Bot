@@ -69,6 +69,8 @@ from execution.risk_engine import get_risk_engine
 from monitoring.performance_tracker import get_performance_tracker
 from monitoring.grafana_exporter import get_grafana_exporter
 from feedback.learning_engine import get_learning_engine
+from data_sources.coinbase.adapter import get_coinbase_source
+from data_sources.news_social.adapter import get_news_social_source
 load_dotenv()
 from patch_market_orders import apply_market_order_patch
 patch_applied = apply_market_order_patch()
@@ -217,6 +219,10 @@ class IntegratedBTCStrategy(Strategy):
 
         # Phase 7: Learning Engine
         self.learning_engine = get_learning_engine()
+
+        # Data Sources (Singletons for HTTP session reuse)
+        self.coinbase_source = get_coinbase_source()
+        self.news_social_source = get_news_social_source()
 
         # Phase 6: Grafana (optional)
         if enable_grafana:
@@ -810,11 +816,11 @@ class IntegratedBTCStrategy(Strategy):
 
         # --- Real sentiment: Fear & Greed Index via NewsSocialDataSource ---
         try:
-            from data_sources.news_social.adapter import NewsSocialDataSource
-            news_source = NewsSocialDataSource()
-            await news_source.connect()
-            fg = await news_source.get_fear_greed_index()
-            await news_source.disconnect()
+            # Reusing singleton data source with persistent session
+            if not self.news_social_source.session:
+                await self.news_social_source.connect()
+
+            fg = await self.news_social_source.get_fear_greed_index()
             if fg and "value" in fg:
                 metadata["sentiment_score"] = float(fg["value"])
                 metadata["sentiment_classification"] = fg.get("classification", "")
@@ -829,11 +835,11 @@ class IntegratedBTCStrategy(Strategy):
 
         # --- Real spot price: Coinbase BTC-USD REST API ---
         try:
-            from data_sources.coinbase.adapter import CoinbaseDataSource
-            coinbase = CoinbaseDataSource()
-            await coinbase.connect()
-            spot = await coinbase.get_current_price()
-            await coinbase.disconnect()
+            # Reusing singleton data source with persistent session
+            if not self.coinbase_source.session:
+                await self.coinbase_source.connect()
+
+            spot = await self.coinbase_source.get_current_price()
             if spot:
                 metadata["spot_price"] = float(spot)
                 logger.info(f"Coinbase spot price: ${float(spot):,.2f}")
@@ -1292,13 +1298,29 @@ class IntegratedBTCStrategy(Strategy):
     def on_stop(self):
         logger.info("Integrated BTC strategy stopped")
         logger.info(f"Total paper trades recorded: {len(self.paper_trades)}")
-        if self.grafana_exporter:
-            import asyncio
-            try:
-                loop = asyncio.new_event_loop()
+
+        # Clean up signal processors
+        if hasattr(self, 'orderbook_processor'):
+            self.orderbook_processor.close()
+        if hasattr(self, 'deribit_pcr_processor'):
+            self.deribit_pcr_processor.close()
+
+        # Clean up data source sessions
+        import asyncio
+        loop = None
+        try:
+            loop = asyncio.new_event_loop()
+            if self.coinbase_source:
+                loop.run_until_complete(self.coinbase_source.disconnect())
+            if self.news_social_source:
+                loop.run_until_complete(self.news_social_source.disconnect())
+            if self.grafana_exporter:
                 loop.run_until_complete(self.grafana_exporter.stop())
-            except Exception:
-                pass
+        except Exception as e:
+            logger.debug(f"Error during cleanup: {e}")
+        finally:
+            if loop:
+                loop.close()
 
 # ---------------------------------------------------------------------------
 # Runner

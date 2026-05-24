@@ -42,6 +42,9 @@ class NewsSocialDataSource:
             True if connection successful
         """
         try:
+            if self.session:
+                return True
+
             self.session = httpx.AsyncClient(
                 timeout=30.0,
                 headers={"User-Agent": "PolymarketBot/1.0"}
