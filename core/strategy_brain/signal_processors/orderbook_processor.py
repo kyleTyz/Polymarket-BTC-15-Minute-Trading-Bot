@@ -84,6 +84,7 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
 
         # HTTP client created fresh per request (synchronous, safe in Nautilus event loop)
         self._cache: Optional[Dict] = None
+        self._client = httpx.Client(timeout=5.0)
 
         logger.info(
             f"Initialized Order Book Imbalance Processor: "
@@ -94,7 +95,12 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
 
     def _get_client(self) -> httpx.Client:
         """Return a synchronous httpx client (safe inside NautilusTrader's event loop)."""
-        return httpx.Client(timeout=5.0)
+        return self._client
+
+    def close(self) -> None:
+        """Close the persistent HTTP client."""
+        if hasattr(self, "_client"):
+            self._client.close()
 
     def fetch_order_book(self, token_id: str) -> Optional[Dict]:
         """Fetch order book from Polymarket CLOB synchronously."""
