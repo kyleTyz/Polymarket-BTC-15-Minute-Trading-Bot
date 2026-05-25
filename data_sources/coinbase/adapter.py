@@ -50,6 +50,9 @@ class CoinbaseDataSource:
         Returns:
             True if connection successful
         """
+        if self.session is not None and not self.session.is_closed:
+            return True
+
         try:
             self.session = httpx.AsyncClient(
                 base_url=self.base_url,

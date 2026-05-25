@@ -83,6 +83,9 @@ class DeribitPCRProcessor(BaseSignalProcessor):
         self._cached_result: Optional[Dict] = None
         self._cache_time: Optional[datetime] = None
 
+        # Persistent HTTP client
+        self._client = httpx.Client(timeout=8.0)
+
         logger.info(
             f"Initialized Deribit PCR Processor: "
             f"bullish_pcr>{bullish_pcr_threshold}, "
@@ -92,7 +95,12 @@ class DeribitPCRProcessor(BaseSignalProcessor):
 
     def _get_client(self) -> httpx.Client:
         """Return a synchronous httpx client (safe inside NautilusTrader's event loop)."""
-        return httpx.Client(timeout=8.0)
+        return self._client
+
+    def close(self) -> None:
+        """Close the persistent HTTP client."""
+        if hasattr(self, "_client"):
+            self._client.close()
 
     def _parse_dte(self, instrument_name: str) -> Optional[int]:
         """
