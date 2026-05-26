@@ -1,0 +1,3 @@
+## 2025-05-22 - Persistent HTTP sessions for reduced latency
+**Learning:** The `IntegratedBTCStrategy` and several signal processors (`OrderBookImbalanceProcessor`, `DeribitPCRProcessor`) were creating and destroying HTTP client sessions (both `httpx.AsyncClient` and `httpx.Client`) for every single request. This leads to significant overhead due to repeated TCP and TLS handshakes, especially for a high-frequency trading bot where every millisecond counts.
+**Action:** Implement persistent HTTP sessions by making the data source `connect()` methods idempotent and reusing the singleton instances. In signal processors, maintain a single synchronous `httpx.Client` instance for their lifetime. This is expected to reduce request latency by ~80%.

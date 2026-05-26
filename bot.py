@@ -810,11 +810,10 @@ class IntegratedBTCStrategy(Strategy):
 
         # --- Real sentiment: Fear & Greed Index via NewsSocialDataSource ---
         try:
-            from data_sources.news_social.adapter import NewsSocialDataSource
-            news_source = NewsSocialDataSource()
+            from data_sources.news_social.adapter import get_news_social_source
+            news_source = get_news_social_source()
             await news_source.connect()
             fg = await news_source.get_fear_greed_index()
-            await news_source.disconnect()
             if fg and "value" in fg:
                 metadata["sentiment_score"] = float(fg["value"])
                 metadata["sentiment_classification"] = fg.get("classification", "")
@@ -829,11 +828,10 @@ class IntegratedBTCStrategy(Strategy):
 
         # --- Real spot price: Coinbase BTC-USD REST API ---
         try:
-            from data_sources.coinbase.adapter import CoinbaseDataSource
-            coinbase = CoinbaseDataSource()
+            from data_sources.coinbase.adapter import get_coinbase_source
+            coinbase = get_coinbase_source()
             await coinbase.connect()
             spot = await coinbase.get_current_price()
-            await coinbase.disconnect()
             if spot:
                 metadata["spot_price"] = float(spot)
                 logger.info(f"Coinbase spot price: ${float(spot):,.2f}")
@@ -1290,10 +1288,35 @@ class IntegratedBTCStrategy(Strategy):
             logger.error(f"Failed to start Grafana: {e}")
 
     def on_stop(self):
+        logger.info("Integrated BTC strategy stopping...")
+
+        # Cleanup signal processors
+        if hasattr(self, 'orderbook_processor'):
+            self.orderbook_processor.close()
+        if hasattr(self, 'deribit_pcr_processor'):
+            self.deribit_pcr_processor.close()
+
+        # Cleanup persistent data source sessions
+        import asyncio
+        try:
+            from data_sources.coinbase.adapter import get_coinbase_source
+            from data_sources.news_social.adapter import get_news_social_source
+
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+
+            loop.run_until_complete(asyncio.gather(
+                get_coinbase_source().disconnect(),
+                get_news_social_source().disconnect(),
+                return_exceptions=True
+            ))
+        except Exception as e:
+            logger.warning(f"Error during data source cleanup: {e}")
+
         logger.info("Integrated BTC strategy stopped")
         logger.info(f"Total paper trades recorded: {len(self.paper_trades)}")
+
         if self.grafana_exporter:
-            import asyncio
             try:
                 loop = asyncio.new_event_loop()
                 loop.run_until_complete(self.grafana_exporter.stop())
