@@ -50,6 +50,9 @@ class CoinbaseDataSource:
         Returns:
             True if connection successful
         """
+        if self.session:
+            return True
+
         try:
             self.session = httpx.AsyncClient(
                 base_url=self.base_url,
@@ -69,12 +72,14 @@ class CoinbaseDataSource:
             
         except Exception as e:
             logger.error(f"Failed to connect to Coinbase: {e}")
+            self.session = None
             return False
     
     async def disconnect(self) -> None:
         """Close connection."""
         if self.session:
             await self.session.aclose()
+            self.session = None
             logger.info("Disconnected from Coinbase API")
     
     async def get_current_price(self) -> Optional[Decimal]:

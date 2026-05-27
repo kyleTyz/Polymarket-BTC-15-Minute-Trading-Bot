@@ -41,6 +41,9 @@ class NewsSocialDataSource:
         Returns:
             True if connection successful
         """
+        if self.session:
+            return True
+
         try:
             self.session = httpx.AsyncClient(
                 timeout=30.0,
@@ -56,12 +59,14 @@ class NewsSocialDataSource:
             
         except Exception as e:
             logger.error(f"Failed to connect to News APIs: {e}")
+            self.session = None
             return False
     
     async def disconnect(self) -> None:
         """Close connections."""
         if self.session:
             await self.session.aclose()
+            self.session = None
             logger.info("Disconnected from News/Social APIs")
     
     async def get_fear_greed_index(self) -> Optional[Dict[str, Any]]:
