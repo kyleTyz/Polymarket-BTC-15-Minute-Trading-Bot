@@ -312,6 +312,25 @@ class IntegratedBTCStrategy(Strategy):
         logger.info("INTEGRATED BTC STRATEGY STARTED - FIXED VERSION")
         logger.info("=" * 80)
 
+        # Establish persistent sessions for data sources
+        try:
+            from data_sources.coinbase.adapter import get_coinbase_source
+            from data_sources.news_social.adapter import get_news_social_source
+
+            # Start these in the background as they are async
+            async def connect_sources():
+                await asyncio.gather(
+                    get_coinbase_source().connect(),
+                    get_news_social_source().connect(),
+                    return_exceptions=True
+                )
+
+            # Nautilus Strategy has access to the event loop, but we need to run it safely
+            # We use create_task because we are already in the event loop's thread
+            asyncio.create_task(connect_sources())
+        except Exception as e:
+            logger.warning(f"Failed to pre-connect data sources: {e}")
+
         # =========================================================================
         # FIX 2: Load ALL BTC instruments at startup
         # =========================================================================
@@ -808,14 +827,24 @@ class IntegratedBTCStrategy(Strategy):
             "yes_token_id": self._yes_token_id,
         }
 
-        # --- Real sentiment: Fear & Greed Index via NewsSocialDataSource ---
+        # --- Parallel Fetch from Persistent Data Sources ---
         try:
-            from data_sources.news_social.adapter import NewsSocialDataSource
-            news_source = NewsSocialDataSource()
-            await news_source.connect()
-            fg = await news_source.get_fear_greed_index()
-            await news_source.disconnect()
-            if fg and "value" in fg:
+            from data_sources.coinbase.adapter import get_coinbase_source
+            from data_sources.news_social.adapter import get_news_social_source
+
+            coinbase = get_coinbase_source()
+            news_source = get_news_social_source()
+
+            # Use gather for parallel execution with persistent sessions
+            results = await asyncio.gather(
+                news_source.get_fear_greed_index(),
+                coinbase.get_current_price(),
+                return_exceptions=True
+            )
+
+            # Process Fear & Greed result
+            fg = results[0]
+            if fg and not isinstance(fg, Exception) and "value" in fg:
                 metadata["sentiment_score"] = float(fg["value"])
                 metadata["sentiment_classification"] = fg.get("classification", "")
                 logger.info(
@@ -823,24 +852,18 @@ class IntegratedBTCStrategy(Strategy):
                     f"({metadata['sentiment_classification']})"
                 )
             else:
-                logger.warning("Fear & Greed fetch returned no data — sentiment processor skipped")
-        except Exception as e:
-            logger.warning(f"Could not fetch Fear & Greed index: {e} — sentiment processor skipped")
+                logger.warning(f"Fear & Greed fetch failed: {fg}")
 
-        # --- Real spot price: Coinbase BTC-USD REST API ---
-        try:
-            from data_sources.coinbase.adapter import CoinbaseDataSource
-            coinbase = CoinbaseDataSource()
-            await coinbase.connect()
-            spot = await coinbase.get_current_price()
-            await coinbase.disconnect()
-            if spot:
+            # Process Spot Price result
+            spot = results[1]
+            if spot and not isinstance(spot, Exception):
                 metadata["spot_price"] = float(spot)
                 logger.info(f"Coinbase spot price: ${float(spot):,.2f}")
             else:
-                logger.warning("Coinbase price fetch returned None — divergence processor skipped")
+                logger.warning(f"Coinbase price fetch failed: {spot}")
+
         except Exception as e:
-            logger.warning(f"Could not fetch Coinbase spot price: {e} — divergence processor skipped")
+            logger.error(f"Error in parallel market context fetch: {e}")
 
         logger.info(
             f"Market context — deviation={deviation:.2%}, "
@@ -1292,6 +1315,30 @@ class IntegratedBTCStrategy(Strategy):
     def on_stop(self):
         logger.info("Integrated BTC strategy stopped")
         logger.info(f"Total paper trades recorded: {len(self.paper_trades)}")
+
+        # Clean up signal processors
+        try:
+            self.deribit_pcr_processor.close()
+            self.orderbook_processor.close()
+        except Exception as e:
+            logger.warning(f"Failed to close signal processors: {e}")
+
+        # Clean up data source sessions
+        try:
+            from data_sources.coinbase.adapter import get_coinbase_source
+            from data_sources.news_social.adapter import get_news_social_source
+
+            async def disconnect_sources():
+                await asyncio.gather(
+                    get_coinbase_source().disconnect(),
+                    get_news_social_source().disconnect(),
+                    return_exceptions=True
+                )
+
+            asyncio.run_until_complete(disconnect_sources())
+        except Exception as e:
+            logger.warning(f"Failed to disconnect data sources: {e}")
+
         if self.grafana_exporter:
             import asyncio
             try:
