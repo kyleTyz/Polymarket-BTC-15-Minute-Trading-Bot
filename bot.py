@@ -1292,6 +1292,16 @@ class IntegratedBTCStrategy(Strategy):
     def on_stop(self):
         logger.info("Integrated BTC strategy stopped")
         logger.info(f"Total paper trades recorded: {len(self.paper_trades)}")
+
+        # Clean up signal processors with persistent connections
+        try:
+            if hasattr(self, 'orderbook_processor'):
+                self.orderbook_processor.close()
+            if hasattr(self, 'deribit_pcr_processor'):
+                self.deribit_pcr_processor.close()
+        except Exception as e:
+            logger.warning(f"Error closing signal processors: {e}")
+
         if self.grafana_exporter:
             import asyncio
             try:
