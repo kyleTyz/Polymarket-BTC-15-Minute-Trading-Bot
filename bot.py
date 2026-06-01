@@ -65,6 +65,8 @@ from core.strategy_brain.signal_processors.orderbook_processor import OrderBookI
 from core.strategy_brain.signal_processors.tick_velocity_processor import TickVelocityProcessor
 from core.strategy_brain.signal_processors.deribit_pcr_processor import DeribitPCRProcessor
 from core.strategy_brain.fusion_engine.signal_fusion import get_fusion_engine
+from data_sources.coinbase.adapter import get_coinbase_source
+from data_sources.news_social.adapter import get_news_social_source
 from execution.risk_engine import get_risk_engine
 from monitoring.performance_tracker import get_performance_tracker
 from monitoring.grafana_exporter import get_grafana_exporter
@@ -211,6 +213,10 @@ class IntegratedBTCStrategy(Strategy):
 
         # Phase 5: Risk Management
         self.risk_engine = get_risk_engine()
+
+        # Data sources (Phase 1)
+        self.coinbase_source = get_coinbase_source()
+        self.news_source = get_news_social_source()
 
         # Phase 6: Performance Tracking
         self.performance_tracker = get_performance_tracker()
@@ -752,19 +758,8 @@ class IntegratedBTCStrategy(Strategy):
     # ------------------------------------------------------------------
 
     def _make_trading_decision_sync(self, current_price):
-        from decimal import Decimal
-        price_decimal = Decimal(str(current_price))
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            loop.run_until_complete(self._make_trading_decision(price_decimal))
-        finally:
-            loop.close()
-    
-    def _make_trading_decision_sync(self, current_price):
         """Synchronous wrapper for trading decision (called from executor)."""
         # Convert float back to Decimal for processing
-        from decimal import Decimal
         price_decimal = Decimal(str(current_price))
         
         loop = asyncio.new_event_loop()
@@ -808,39 +803,36 @@ class IntegratedBTCStrategy(Strategy):
             "yes_token_id": self._yes_token_id,
         }
 
-        # --- Real sentiment: Fear & Greed Index via NewsSocialDataSource ---
-        try:
-            from data_sources.news_social.adapter import NewsSocialDataSource
-            news_source = NewsSocialDataSource()
-            await news_source.connect()
-            fg = await news_source.get_fear_greed_index()
-            await news_source.disconnect()
-            if fg and "value" in fg:
-                metadata["sentiment_score"] = float(fg["value"])
-                metadata["sentiment_classification"] = fg.get("classification", "")
-                logger.info(
-                    f"Fear & Greed: {metadata['sentiment_score']:.0f} "
-                    f"({metadata['sentiment_classification']})"
-                )
-            else:
-                logger.warning("Fear & Greed fetch returned no data — sentiment processor skipped")
-        except Exception as e:
-            logger.warning(f"Could not fetch Fear & Greed index: {e} — sentiment processor skipped")
+        # CONCURRENT FETCH using persistent sources
+        async def get_sentiment():
+            try:
+                await self.news_source.connect()
+                fg = await self.news_source.get_fear_greed_index()
+                if fg and "value" in fg:
+                    metadata["sentiment_score"] = float(fg["value"])
+                    metadata["sentiment_classification"] = fg.get("classification", "")
+                    logger.info(
+                        f"Fear & Greed: {metadata['sentiment_score']:.0f} "
+                        f"({metadata['sentiment_classification']})"
+                    )
+                else:
+                    logger.warning("Fear & Greed fetch returned no data — sentiment processor skipped")
+            except Exception as e:
+                logger.warning(f"Could not fetch Fear & Greed index: {e} — sentiment processor skipped")
 
-        # --- Real spot price: Coinbase BTC-USD REST API ---
-        try:
-            from data_sources.coinbase.adapter import CoinbaseDataSource
-            coinbase = CoinbaseDataSource()
-            await coinbase.connect()
-            spot = await coinbase.get_current_price()
-            await coinbase.disconnect()
-            if spot:
-                metadata["spot_price"] = float(spot)
-                logger.info(f"Coinbase spot price: ${float(spot):,.2f}")
-            else:
-                logger.warning("Coinbase price fetch returned None — divergence processor skipped")
-        except Exception as e:
-            logger.warning(f"Could not fetch Coinbase spot price: {e} — divergence processor skipped")
+        async def get_spot():
+            try:
+                await self.coinbase_source.connect()
+                spot = await self.coinbase_source.get_current_price()
+                if spot:
+                    metadata["spot_price"] = float(spot)
+                    logger.info(f"Coinbase spot price: ${float(spot):,.2f}")
+                else:
+                    logger.warning("Coinbase price fetch returned None — divergence processor skipped")
+            except Exception as e:
+                logger.warning(f"Could not fetch Coinbase spot price: {e} — divergence processor skipped")
+
+        await asyncio.gather(get_sentiment(), get_spot())
 
         logger.info(
             f"Market context — deviation={deviation:.2%}, "
@@ -1292,8 +1284,23 @@ class IntegratedBTCStrategy(Strategy):
     def on_stop(self):
         logger.info("Integrated BTC strategy stopped")
         logger.info(f"Total paper trades recorded: {len(self.paper_trades)}")
+
+        # Phase 1: Close data sources
+        try:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            loop.run_until_complete(asyncio.gather(
+                self.coinbase_source.disconnect(),
+                self.news_source.disconnect()
+            ))
+        except Exception as e:
+            logger.warning(f"Error disconnecting data sources: {e}")
+
+        # Phase 4: Stop signal processors
+        self.orderbook_processor.stop()
+        self.deribit_pcr_processor.stop()
+
         if self.grafana_exporter:
-            import asyncio
             try:
                 loop = asyncio.new_event_loop()
                 loop.run_until_complete(self.grafana_exporter.stop())
