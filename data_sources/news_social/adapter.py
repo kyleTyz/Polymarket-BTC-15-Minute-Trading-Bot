@@ -42,10 +42,11 @@ class NewsSocialDataSource:
             True if connection successful
         """
         try:
-            self.session = httpx.AsyncClient(
-                timeout=30.0,
-                headers={"User-Agent": "PolymarketBot/1.0"}
-            )
+            if self.session is None:
+                self.session = httpx.AsyncClient(
+                    timeout=30.0,
+                    headers={"User-Agent": "PolymarketBot/1.0"}
+                )
             
             # Test connection with Fear & Greed Index (no API key needed)
             response = await self.session.get(self.sentiment_api_url)
@@ -62,6 +63,7 @@ class NewsSocialDataSource:
         """Close connections."""
         if self.session:
             await self.session.aclose()
+            self.session = None
             logger.info("Disconnected from News/Social APIs")
     
     async def get_fear_greed_index(self) -> Optional[Dict[str, Any]]:
