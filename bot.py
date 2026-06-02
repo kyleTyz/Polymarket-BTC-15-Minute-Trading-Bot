@@ -224,6 +224,12 @@ class IntegratedBTCStrategy(Strategy):
         else:
             self.grafana_exporter = None
 
+        # Phase 4a: Persistent data sources for market context
+        from data_sources.coinbase.adapter import get_coinbase_source
+        from data_sources.news_social.adapter import get_news_social_source
+        self.coinbase_source = get_coinbase_source()
+        self.news_source = get_news_social_source()
+
         # Price history
         self.price_history = []
         self.max_history = 100
@@ -312,6 +318,9 @@ class IntegratedBTCStrategy(Strategy):
         logger.info("INTEGRATED BTC STRATEGY STARTED - FIXED VERSION")
         logger.info("=" * 80)
 
+        # Connect to data sources once
+        self.run_in_executor(self._connect_data_sources)
+
         # =========================================================================
         # FIX 2: Load ALL BTC instruments at startup
         # =========================================================================
@@ -355,6 +364,22 @@ class IntegratedBTCStrategy(Strategy):
         else:
             logger.warning(f"⚠ Need more history ({len(self.price_history)}/20)")
         logger.info("=" * 80)
+
+    def _connect_data_sources(self):
+        """Connect to data sources (sync wrapper for on_start)."""
+        import asyncio
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            loop.run_until_complete(asyncio.gather(
+                self.coinbase_source.connect(),
+                self.news_source.connect()
+            ))
+            logger.info("Data sources connected")
+        except Exception as e:
+            logger.error(f"Failed to connect data sources: {e}")
+        finally:
+            loop.close()
 
     def _generate_synthetic_history(self, target_count: int = 20, existing_count: int = 0):
         """Generate synthetic price history for testing"""
@@ -777,6 +802,7 @@ class IntegratedBTCStrategy(Strategy):
     async def _fetch_market_context(self, current_price: Decimal) -> dict:
         """
         Fetch REAL external data to populate signal processor metadata.
+        Optimized to use persistent sessions and concurrent fetching.
 
         Returns a dict with:
           - sentiment_score (float 0-100): live Fear & Greed index, or None
@@ -789,11 +815,14 @@ class IntegratedBTCStrategy(Strategy):
 
         # --- Always-available stats from local price_history ---
         recent_prices = [float(p) for p in self.price_history[-20:]]
+        if not recent_prices:
+            return {}
+
         sma_20 = sum(recent_prices) / len(recent_prices)
-        deviation = (current_price_float - sma_20) / sma_20
+        deviation = (current_price_float - sma_20) / sma_20 if sma_20 != 0 else 0.0
         momentum = (
             (current_price_float - float(self.price_history[-5])) / float(self.price_history[-5])
-            if len(self.price_history) >= 5 else 0.0
+            if len(self.price_history) >= 5 and float(self.price_history[-5]) != 0 else 0.0
         )
         variance = sum((p - sma_20) ** 2 for p in recent_prices) / len(recent_prices)
         volatility = math.sqrt(variance)
@@ -808,39 +837,35 @@ class IntegratedBTCStrategy(Strategy):
             "yes_token_id": self._yes_token_id,
         }
 
-        # --- Real sentiment: Fear & Greed Index via NewsSocialDataSource ---
+        # --- Concurrent fetching using persistent sessions ---
         try:
-            from data_sources.news_social.adapter import NewsSocialDataSource
-            news_source = NewsSocialDataSource()
-            await news_source.connect()
-            fg = await news_source.get_fear_greed_index()
-            await news_source.disconnect()
-            if fg and "value" in fg:
+            tasks = [
+                self.news_source.get_fear_greed_index(),
+                self.coinbase_source.get_current_price()
+            ]
+            fg, spot = await asyncio.gather(*tasks, return_exceptions=True)
+
+            # Process Fear & Greed result
+            if isinstance(fg, dict) and "value" in fg:
                 metadata["sentiment_score"] = float(fg["value"])
                 metadata["sentiment_classification"] = fg.get("classification", "")
-                logger.info(
-                    f"Fear & Greed: {metadata['sentiment_score']:.0f} "
-                    f"({metadata['sentiment_classification']})"
-                )
+                logger.info(f"Fear & Greed: {metadata['sentiment_score']:.0f} ({metadata['sentiment_classification']})")
+            elif isinstance(fg, Exception):
+                logger.warning(f"Fear & Greed fetch failed: {fg}")
             else:
-                logger.warning("Fear & Greed fetch returned no data — sentiment processor skipped")
-        except Exception as e:
-            logger.warning(f"Could not fetch Fear & Greed index: {e} — sentiment processor skipped")
+                logger.warning("Fear & Greed fetch returned no data")
 
-        # --- Real spot price: Coinbase BTC-USD REST API ---
-        try:
-            from data_sources.coinbase.adapter import CoinbaseDataSource
-            coinbase = CoinbaseDataSource()
-            await coinbase.connect()
-            spot = await coinbase.get_current_price()
-            await coinbase.disconnect()
-            if spot:
+            # Process Spot price result
+            if isinstance(spot, (Decimal, float, int)):
                 metadata["spot_price"] = float(spot)
                 logger.info(f"Coinbase spot price: ${float(spot):,.2f}")
+            elif isinstance(spot, Exception):
+                logger.warning(f"Coinbase spot price fetch failed: {spot}")
             else:
-                logger.warning("Coinbase price fetch returned None — divergence processor skipped")
+                logger.warning("Coinbase price fetch returned None")
+
         except Exception as e:
-            logger.warning(f"Could not fetch Coinbase spot price: {e} — divergence processor skipped")
+            logger.error(f"Error in concurrent market context fetch: {e}")
 
         logger.info(
             f"Market context — deviation={deviation:.2%}, "
@@ -1292,13 +1317,28 @@ class IntegratedBTCStrategy(Strategy):
     def on_stop(self):
         logger.info("Integrated BTC strategy stopped")
         logger.info(f"Total paper trades recorded: {len(self.paper_trades)}")
-        if self.grafana_exporter:
-            import asyncio
-            try:
-                loop = asyncio.new_event_loop()
+
+        # Close data source sessions
+        try:
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+
+            # Gather only the awaitables
+            loop.run_until_complete(asyncio.gather(
+                self.coinbase_source.disconnect(),
+                self.news_source.disconnect()
+            ))
+
+            # Call sync stop methods
+            self.orderbook_processor.stop()
+            self.deribit_pcr_processor.stop()
+
+            if self.grafana_exporter:
                 loop.run_until_complete(self.grafana_exporter.stop())
-            except Exception:
-                pass
+
+            loop.close()
+        except Exception as e:
+            logger.warning(f"Error during on_stop cleanup: {e}")
 
 # ---------------------------------------------------------------------------
 # Runner

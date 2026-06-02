@@ -51,14 +51,15 @@ class CoinbaseDataSource:
             True if connection successful
         """
         try:
-            self.session = httpx.AsyncClient(
-                base_url=self.base_url,
-                timeout=30.0,
-                headers={
-                    "User-Agent": "PolymarketBot/1.0",
-                    "Accept": "application/json",
-                }
-            )
+            if self.session is None:
+                self.session = httpx.AsyncClient(
+                    base_url=self.base_url,
+                    timeout=30.0,
+                    headers={
+                        "User-Agent": "PolymarketBot/1.0",
+                        "Accept": "application/json",
+                    }
+                )
             
             # Test connection
             response = await self.session.get(f"/products/{self.product_id}")
@@ -75,6 +76,7 @@ class CoinbaseDataSource:
         """Close connection."""
         if self.session:
             await self.session.aclose()
+            self.session = None
             logger.info("Disconnected from Coinbase API")
     
     async def get_current_price(self) -> Optional[Decimal]:
