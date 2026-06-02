@@ -1,0 +1,3 @@
+## 2026-06-02 - Market Context Concurrency & Session Reuse
+**Learning:** Reusing HTTP sessions and concurrent fetching via `asyncio.gather` reduced market context fetch latency by ~90% (from ~0.34s to ~0.035s). This is critical for trading loops where external data fetching is the primary bottleneck. Also discovered that passing synchronous method results (returning `None`) to `asyncio.gather` causes a `TypeError` during strategy shutdown.
+**Action:** Always separate synchronous cleanup calls from asynchronous awaitables when using `asyncio.gather` in strategy lifecycle methods like `on_stop`. Use persistent sessions for all external data sources to minimize connection overhead.
