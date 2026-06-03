@@ -752,16 +752,6 @@ class IntegratedBTCStrategy(Strategy):
     # ------------------------------------------------------------------
 
     def _make_trading_decision_sync(self, current_price):
-        from decimal import Decimal
-        price_decimal = Decimal(str(current_price))
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            loop.run_until_complete(self._make_trading_decision(price_decimal))
-        finally:
-            loop.close()
-    
-    def _make_trading_decision_sync(self, current_price):
         """Synchronous wrapper for trading decision (called from executor)."""
         # Convert float back to Decimal for processing
         from decimal import Decimal
@@ -776,74 +766,68 @@ class IntegratedBTCStrategy(Strategy):
             
     async def _fetch_market_context(self, current_price: Decimal) -> dict:
         """
-        Fetch REAL external data to populate signal processor metadata.
-
-        Returns a dict with:
-          - sentiment_score (float 0-100): live Fear & Greed index, or None
-          - spot_price (float): live BTC-USD from Coinbase, or None
-          - deviation (float): polymarket price vs SMA-20 (always computed)
-          - momentum (float): 5-period rate of change (always computed)
-          - volatility (float): price std-dev over last 20 ticks (always computed)
+        Fetch REAL external data concurrently.
         """
         current_price_float = float(current_price)
 
         # --- Always-available stats from local price_history ---
         recent_prices = [float(p) for p in self.price_history[-20:]]
-        sma_20 = sum(recent_prices) / len(recent_prices)
-        deviation = (current_price_float - sma_20) / sma_20
+        sma_20 = sum(recent_prices) / len(recent_prices) if recent_prices else 0.0
+        deviation = (current_price_float - sma_20) / sma_20 if sma_20 else 0.0
         momentum = (
             (current_price_float - float(self.price_history[-5])) / float(self.price_history[-5])
             if len(self.price_history) >= 5 else 0.0
         )
-        variance = sum((p - sma_20) ** 2 for p in recent_prices) / len(recent_prices)
+        variance = sum((p - sma_20) ** 2 for p in recent_prices) / len(recent_prices) if recent_prices else 0.0
         volatility = math.sqrt(variance)
 
         metadata = {
             "deviation": deviation,
             "momentum": momentum,
             "volatility": volatility,
-            # Tick buffer for TickVelocityProcessor
             "tick_buffer": list(self._tick_buffer),
-            # YES token id for OrderBookImbalanceProcessor
             "yes_token_id": self._yes_token_id,
         }
 
-        # --- Real sentiment: Fear & Greed Index via NewsSocialDataSource ---
-        try:
-            from data_sources.news_social.adapter import NewsSocialDataSource
-            news_source = NewsSocialDataSource()
-            await news_source.connect()
-            fg = await news_source.get_fear_greed_index()
-            await news_source.disconnect()
-            if fg and "value" in fg:
-                metadata["sentiment_score"] = float(fg["value"])
-                metadata["sentiment_classification"] = fg.get("classification", "")
-                logger.info(
-                    f"Fear & Greed: {metadata['sentiment_score']:.0f} "
-                    f"({metadata['sentiment_classification']})"
-                )
-            else:
-                logger.warning("Fear & Greed fetch returned no data — sentiment processor skipped")
-        except Exception as e:
-            logger.warning(f"Could not fetch Fear & Greed index: {e} — sentiment processor skipped")
+        # Concurrently fetch from external sources using a single AsyncClient per tick
+        # to ensure safety with the strategy's new-loop-per-tick architecture.
+        import httpx
+        async with httpx.AsyncClient(timeout=30.0) as client:
+            async def safe_fetch_fg():
+                try:
+                    resp = await client.get("https://api.alternative.me/fng/")
+                    resp.raise_for_status()
+                    data = resp.json()
+                    current = data["data"][0]
+                    return {
+                        "value": int(current["value"]),
+                        "classification": current["value_classification"]
+                    }
+                except Exception as e:
+                    logger.warning(f"Fear & Greed fetch error: {e}")
+                    return None
 
-        # --- Real spot price: Coinbase BTC-USD REST API ---
-        try:
-            from data_sources.coinbase.adapter import CoinbaseDataSource
-            coinbase = CoinbaseDataSource()
-            await coinbase.connect()
-            spot = await coinbase.get_current_price()
-            await coinbase.disconnect()
-            if spot:
-                metadata["spot_price"] = float(spot)
-                logger.info(f"Coinbase spot price: ${float(spot):,.2f}")
-            else:
-                logger.warning("Coinbase price fetch returned None — divergence processor skipped")
-        except Exception as e:
-            logger.warning(f"Could not fetch Coinbase spot price: {e} — divergence processor skipped")
+            async def safe_fetch_spot():
+                try:
+                    resp = await client.get("https://api.exchange.coinbase.com/products/BTC-USD/ticker")
+                    resp.raise_for_status()
+                    data = resp.json()
+                    return float(data["price"])
+                except Exception as e:
+                    logger.warning(f"Coinbase price fetch error: {e}")
+                    return None
+
+            fg_task, spot_task = await asyncio.gather(safe_fetch_fg(), safe_fetch_spot())
+
+        if fg_task:
+            metadata["sentiment_score"] = float(fg_task["value"])
+            metadata["sentiment_classification"] = fg_task.get("classification", "")
+
+        if spot_task:
+            metadata["spot_price"] = spot_task
 
         logger.info(
-            f"Market context — deviation={deviation:.2%}, "
+            f"Market context (concurrent) — deviation={deviation:.2%}, "
             f"momentum={momentum:.2%}, volatility={volatility:.4f}, "
             f"sentiment={'%.0f' % metadata['sentiment_score'] if 'sentiment_score' in metadata else 'N/A'}, "
             f"spot=${'%.2f' % metadata['spot_price'] if 'spot_price' in metadata else 'N/A'}"

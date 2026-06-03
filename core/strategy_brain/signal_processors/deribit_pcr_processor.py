@@ -79,6 +79,11 @@ class DeribitPCRProcessor(BaseSignalProcessor):
         self.cache_seconds = cache_seconds
         self.min_confidence = min_confidence
 
+        # Persistent HTTP client for connection reuse
+        self._client = httpx.Client(
+            timeout=8.0,
+            headers={"User-Agent": "PolymarketBot-Deribit/1.0"}
+        )
         # Cache
         self._cached_result: Optional[Dict] = None
         self._cache_time: Optional[datetime] = None
@@ -87,12 +92,14 @@ class DeribitPCRProcessor(BaseSignalProcessor):
             f"Initialized Deribit PCR Processor: "
             f"bullish_pcr>{bullish_pcr_threshold}, "
             f"bearish_pcr<{bearish_pcr_threshold}, "
-            f"max_dte={max_days_to_expiry}d"
+            f"max_dte={max_days_to_expiry}d "
+            f"(using persistent client)"
         )
 
-    def _get_client(self) -> httpx.Client:
-        """Return a synchronous httpx client (safe inside NautilusTrader's event loop)."""
-        return httpx.Client(timeout=8.0)
+    def stop(self):
+        """Close the persistent client."""
+        if self._client:
+            self._client.close()
 
     def _parse_dte(self, instrument_name: str) -> Optional[int]:
         """
@@ -114,13 +121,12 @@ class DeribitPCRProcessor(BaseSignalProcessor):
     def _fetch_pcr(self) -> Optional[Dict]:
         """Fetch and compute PCR from Deribit synchronously."""
         try:
-            with self._get_client() as client:
-                resp = client.get(
-                    DERIBIT_URL,
-                    params={"currency": "BTC", "kind": "option"},
-                )
-                resp.raise_for_status()
-                data = resp.json()
+            resp = self._client.get(
+                DERIBIT_URL,
+                params={"currency": "BTC", "kind": "option"},
+            )
+            resp.raise_for_status()
+            data = resp.json()
 
             summaries = data.get("result", [])
             if not summaries:
