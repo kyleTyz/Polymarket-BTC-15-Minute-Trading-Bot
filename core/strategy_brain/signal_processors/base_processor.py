@@ -137,6 +137,15 @@ class BaseSignalProcessor(ABC):
         self._signals_generated += 1
         self._last_signal = signal
     
+    def stop(self) -> None:
+        """
+        Stop the processor and release any resources.
+
+        Subclasses should override this if they need to close
+        persistent connections, file handles, etc.
+        """
+        pass
+
     def get_stats(self) -> Dict[str, Any]:
         """Get processor statistics."""
         return {
