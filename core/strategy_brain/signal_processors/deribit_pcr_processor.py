@@ -79,6 +79,9 @@ class DeribitPCRProcessor(BaseSignalProcessor):
         self.cache_seconds = cache_seconds
         self.min_confidence = min_confidence
 
+        # HTTP client for persistent connections
+        self._client: Optional[httpx.Client] = None
+
         # Cache
         self._cached_result: Optional[Dict] = None
         self._cache_time: Optional[datetime] = None
@@ -92,7 +95,9 @@ class DeribitPCRProcessor(BaseSignalProcessor):
 
     def _get_client(self) -> httpx.Client:
         """Return a synchronous httpx client (safe inside NautilusTrader's event loop)."""
-        return httpx.Client(timeout=8.0)
+        if self._client is None:
+            self._client = httpx.Client(timeout=8.0)
+        return self._client
 
     def _parse_dte(self, instrument_name: str) -> Optional[int]:
         """
@@ -114,13 +119,13 @@ class DeribitPCRProcessor(BaseSignalProcessor):
     def _fetch_pcr(self) -> Optional[Dict]:
         """Fetch and compute PCR from Deribit synchronously."""
         try:
-            with self._get_client() as client:
-                resp = client.get(
-                    DERIBIT_URL,
-                    params={"currency": "BTC", "kind": "option"},
-                )
-                resp.raise_for_status()
-                data = resp.json()
+            client = self._get_client()
+            resp = client.get(
+                DERIBIT_URL,
+                params={"currency": "BTC", "kind": "option"},
+            )
+            resp.raise_for_status()
+            data = resp.json()
 
             summaries = data.get("result", [])
             if not summaries:
@@ -187,6 +192,13 @@ class DeribitPCRProcessor(BaseSignalProcessor):
         except Exception as e:
             logger.warning(f"Deribit PCR fetch failed: {e}")
             return None
+
+    def stop(self) -> None:
+        """Stop the processor and close the HTTP client."""
+        if self._client:
+            self._client.close()
+            self._client = None
+            logger.info(f"Closed HTTP client for {self.name}")
 
     def process(
         self,
