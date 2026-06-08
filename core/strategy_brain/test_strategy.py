@@ -88,7 +88,11 @@ async def test_signal_processors():
         if signal:
             console.print(" [green]✓ Divergence detected![/green]")
             console.print(f"  Direction: {signal.direction.value}")
-            console.print(f"  Divergence: {signal.metadata['divergence_pct']:.2%}")
+            div_pct = signal.metadata.get('divergence_pct')
+            if div_pct is not None:
+                console.print(f"  Divergence: {div_pct:.2%}")
+            else:
+                console.print(f"  Type: {signal.metadata.get('signal_type', 'unknown')}")
         else:
             console.print(" [yellow]⚠ No divergence detected[/yellow]")
         

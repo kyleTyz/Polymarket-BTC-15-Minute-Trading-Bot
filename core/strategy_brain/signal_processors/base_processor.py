@@ -136,6 +136,15 @@ class BaseSignalProcessor(ABC):
         """Record that a signal was generated."""
         self._signals_generated += 1
         self._last_signal = signal
+
+    def stop(self) -> None:
+        """
+        Stop the processor and clean up resources.
+
+        Subclasses should override this if they have persistent resources
+        like HTTP clients or database connections.
+        """
+        pass
     
     def get_stats(self) -> Dict[str, Any]:
         """Get processor statistics."""
