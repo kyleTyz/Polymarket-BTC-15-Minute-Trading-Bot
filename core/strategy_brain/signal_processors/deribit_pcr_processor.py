@@ -35,7 +35,7 @@ API USED (completely free, no auth required):
 import httpx
 from decimal import Decimal
 from datetime import datetime, timezone
-from typing import Optional, Dict, Any, List, Tuple
+from typing import Optional, Dict, Any
 from loguru import logger
 
 import os
@@ -79,6 +79,9 @@ class DeribitPCRProcessor(BaseSignalProcessor):
         self.cache_seconds = cache_seconds
         self.min_confidence = min_confidence
 
+        # Persistent synchronous client
+        self._client: Optional[httpx.Client] = None
+
         # Cache
         self._cached_result: Optional[Dict] = None
         self._cache_time: Optional[datetime] = None
@@ -91,8 +94,16 @@ class DeribitPCRProcessor(BaseSignalProcessor):
         )
 
     def _get_client(self) -> httpx.Client:
-        """Return a synchronous httpx client (safe inside NautilusTrader's event loop)."""
-        return httpx.Client(timeout=8.0)
+        """Return a persistent synchronous httpx client."""
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.Client(timeout=8.0)
+        return self._client
+
+    def stop(self) -> None:
+        """Close persistent synchronous client."""
+        if self._client:
+            self._client.close()
+            logger.info(f"{self.name} processor stopped")
 
     def _parse_dte(self, instrument_name: str) -> Optional[int]:
         """
@@ -114,13 +125,13 @@ class DeribitPCRProcessor(BaseSignalProcessor):
     def _fetch_pcr(self) -> Optional[Dict]:
         """Fetch and compute PCR from Deribit synchronously."""
         try:
-            with self._get_client() as client:
-                resp = client.get(
-                    DERIBIT_URL,
-                    params={"currency": "BTC", "kind": "option"},
-                )
-                resp.raise_for_status()
-                data = resp.json()
+            client = self._get_client()
+            resp = client.get(
+                DERIBIT_URL,
+                params={"currency": "BTC", "kind": "option"},
+            )
+            resp.raise_for_status()
+            data = resp.json()
 
             summaries = data.get("result", [])
             if not summaries:

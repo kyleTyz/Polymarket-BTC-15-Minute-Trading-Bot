@@ -14,7 +14,6 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../.
 from core.strategy_brain.signal_processors.base_processor import (
     TradingSignal,
     SignalDirection,
-    SignalStrength,
 )
 
 

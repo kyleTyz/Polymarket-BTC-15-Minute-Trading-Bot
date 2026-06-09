@@ -12,12 +12,10 @@ Tests:
 Run this after Phase 2 tests pass.
 """
 import asyncio
-from datetime import datetime
 import typer
 from rich.console import Console
 from rich.table import Table
 from rich.panel import Panel
-from loguru import logger
 
 import os
 
@@ -40,7 +38,7 @@ async def test_instruments():
         registry = get_instrument_registry()
         
         # Check instruments
-        console.print(f"Checking registered instruments...", end="")
+        console.print("Checking registered instruments...", end="")
         
         all_instruments = registry.get_all()
         
@@ -150,7 +148,7 @@ async def test_data_engine():
             return False
         
         # Check instruments
-        console.print(f"Checking registered instruments...", end="")
+        console.print("Checking registered instruments...", end="")
         
         if status["instruments_registered"] >= 3:
             console.print(f" [green]✓ {status['instruments_registered']} instruments[/green]")

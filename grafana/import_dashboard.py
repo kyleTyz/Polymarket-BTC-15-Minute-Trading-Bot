@@ -3,7 +3,6 @@ import requests
 import json
 from pathlib import Path
 import sys
-from pathlib import Path
  
 
 # Add project to path
@@ -113,7 +112,7 @@ def import_dashboard(token):
     
     if response.status_code == 200:
         result = response.json()
-        print(f"✅ Dashboard imported successfully!")
+        print("✅ Dashboard imported successfully!")
         print(f"   URL: {GRAFANA_URL}{result.get('url', '')}")
         print(f"   Title: {result.get('title', 'Unknown')}")
         return True
