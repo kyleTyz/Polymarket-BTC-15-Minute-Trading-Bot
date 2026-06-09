@@ -2,7 +2,6 @@
 Coinbase Data Source Adapter
 Fetches BTC price data from Coinbase Pro API
 """
-import asyncio
 from datetime import datetime
 from decimal import Decimal
 from typing import Optional, List, Dict, Any
@@ -35,7 +34,10 @@ class CoinbaseDataSource:
         """
         self.base_url = base_url
         self.product_id = product_id
+
+        # Persistent clients (Async for legacy, Sync for bot.py tick processing)
         self.session: Optional[httpx.AsyncClient] = None
+        self._sync_session: Optional[httpx.Client] = None
         
         # Cache
         self._last_price: Optional[Decimal] = None
@@ -43,6 +45,19 @@ class CoinbaseDataSource:
         
         logger.info(f"Initialized Coinbase data source for {product_id}")
     
+    def _get_sync_session(self) -> httpx.Client:
+        """Get or create persistent synchronous session."""
+        if self._sync_session is None or self._sync_session.is_closed:
+            self._sync_session = httpx.Client(
+                base_url=self.base_url,
+                timeout=10.0,
+                headers={
+                    "User-Agent": "PolymarketBot/1.0",
+                    "Accept": "application/json",
+                }
+            )
+        return self._sync_session
+
     async def connect(self) -> bool:
         """
         Connect to Coinbase API.
@@ -64,7 +79,7 @@ class CoinbaseDataSource:
             response = await self.session.get(f"/products/{self.product_id}")
             response.raise_for_status()
             
-            logger.info("✓ Connected to Coinbase API")
+            logger.info("✓ Connected to Coinbase API (Async)")
             return True
             
         except Exception as e:
@@ -72,11 +87,37 @@ class CoinbaseDataSource:
             return False
     
     async def disconnect(self) -> None:
-        """Close connection."""
+        """Close connections."""
         if self.session:
             await self.session.aclose()
-            logger.info("Disconnected from Coinbase API")
+            logger.info("Disconnected from Coinbase API (Async)")
+        self.stop()
     
+    def stop(self) -> None:
+        """Close persistent synchronous session."""
+        if self._sync_session:
+            self._sync_session.close()
+            logger.info("Disconnected from Coinbase API (Sync)")
+
+    def get_current_price_sync(self) -> Optional[Decimal]:
+        """Get current BTC price using persistent synchronous session."""
+        try:
+            client = self._get_sync_session()
+            response = client.get(f"/products/{self.product_id}/ticker")
+            response.raise_for_status()
+
+            data = response.json()
+            price = Decimal(str(data["price"]))
+
+            self._last_price = price
+            self._last_update = datetime.now()
+
+            logger.debug(f"Coinbase BTC price (sync): ${price:,.2f}")
+            return price
+        except Exception as e:
+            logger.error(f"Error fetching Coinbase price (sync): {e}")
+            return None
+
     async def get_current_price(self) -> Optional[Decimal]:
         """
         Get current BTC price.

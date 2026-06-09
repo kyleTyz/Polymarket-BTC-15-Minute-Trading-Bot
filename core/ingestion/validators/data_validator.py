@@ -2,7 +2,7 @@
 Data Validator
 Validates incoming market data for quality and anomalies
 """
-from datetime import datetime, timedelta
+from datetime import datetime
 from decimal import Decimal
 from typing import Optional, List, Dict, Any
 from dataclasses import dataclass

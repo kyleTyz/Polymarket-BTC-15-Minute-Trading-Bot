@@ -4,10 +4,8 @@ Enhanced patch for Polymarket gamma_markets.py and provider.py
 - Forces load_all_async to use Gamma API with time filters
 """
 
-import os
-from typing import Any, Dict, List, Tuple, Union
+from typing import Any, Dict
 import logging
-import asyncio
 
 logger = logging.getLogger(__name__)
 
@@ -194,7 +192,7 @@ def apply_gamma_markets_patch():
                 self._log.info(f"Successfully loaded {loaded_count} instruments from {len(markets)} markets")
                 
                 if btc_count > 0:
-                    self._log.info(f"✓ BTC markets found and loaded!")
+                    self._log.info("✓ BTC markets found and loaded!")
                 else:
                     self._log.warning("No BTC markets found in this batch")
                     

@@ -4,7 +4,7 @@ Handles WebSocket connections with auto-reconnection and error handling
 """
 import asyncio
 from datetime import datetime, timedelta
-from typing import Optional, Callable, Any
+from typing import Optional, Callable
 from enum import Enum
 from loguru import logger
 

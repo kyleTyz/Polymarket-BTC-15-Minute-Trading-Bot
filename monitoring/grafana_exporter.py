@@ -3,20 +3,13 @@ Grafana Metrics Exporter
 Exports trading metrics in Prometheus format for Grafana
 """
 import asyncio
-from datetime import datetime
-from decimal import Decimal
-from typing import Dict, Any, Optional
 from prometheus_client import (
     Counter,
     Gauge,
     Histogram,
-    Summary,
-    start_http_server,
     REGISTRY,
     generate_latest,
     CONTENT_TYPE_LATEST,
-    CollectorRegistry,
-    multiprocess,
 )
 from http.server import HTTPServer, BaseHTTPRequestHandler
 import threading
@@ -366,7 +359,7 @@ class GrafanaMetricsExporter:
             logger.info(f"✓ Metrics server started on port {self.port}")
             logger.info(f"  Metrics available at: http://localhost:{self.port}/metrics")
             logger.info(f"  Health check: http://localhost:{self.port}/health")
-            logger.info(f"  Supports: GET, POST, OPTIONS")
+            logger.info("  Supports: GET, POST, OPTIONS")
             
             self._is_running = True
             
