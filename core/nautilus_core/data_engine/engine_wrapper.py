@@ -9,7 +9,6 @@ import os
 # Make core imports work from this subfolder
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../..')))
 
-from datetime import datetime
 
 from nautilus_trader.config import DataEngineConfig
 from nautilus_trader.data.engine import DataEngine

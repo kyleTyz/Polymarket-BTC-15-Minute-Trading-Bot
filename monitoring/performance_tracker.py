@@ -2,7 +2,6 @@
 Performance Tracker
 Tracks and analyzes trading performance metrics
 """
-import asyncio
 from decimal import Decimal
 from datetime import datetime, timedelta
 from typing import Dict, Any, List, Optional

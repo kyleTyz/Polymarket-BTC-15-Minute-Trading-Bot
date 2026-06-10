@@ -24,7 +24,7 @@ def get_redis_client():
         return client
     except Exception as e:
         print(f"✗ Redis connection failed: {e}")
-        print(f"  Make sure Redis is running: redis-server")
+        print("  Make sure Redis is running: redis-server")
         return None
 
 

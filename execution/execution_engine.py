@@ -2,7 +2,6 @@
 Execution Engine
 Manages order placement, fills, and position lifecycle
 """
-import asyncio
 from decimal import Decimal
 from datetime import datetime
 from typing import Optional, Dict, Any, List, Callable

@@ -4,7 +4,7 @@ BTC Instrument Definitions for NautilusTrader
 from decimal import Decimal
 from nautilus_trader.model.identifiers import InstrumentId, Symbol, Venue
 from nautilus_trader.model.instruments import CryptoPerpetual
-from nautilus_trader.model.objects import Price, Quantity, Money
+from nautilus_trader.model.objects import Price, Quantity
 from nautilus_trader.model.currencies import USDC, BTC
 from loguru import logger
 
