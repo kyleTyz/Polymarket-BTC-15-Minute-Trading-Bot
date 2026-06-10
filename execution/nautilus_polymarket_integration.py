@@ -2,7 +2,7 @@ import os
 import asyncio
 import math
 from decimal import Decimal
-from datetime import datetime, timezone, timedelta
+from datetime import datetime, timezone
 from typing import Optional, Dict, Any
 from loguru import logger
 from dotenv import load_dotenv
@@ -25,7 +25,7 @@ from nautilus_trader.config import (
     TradingNodeConfig,
 )
 from nautilus_trader.live.node import TradingNode
-from nautilus_trader.model.enums import OrderSide, OrderType, TimeInForce
+from nautilus_trader.model.enums import OrderSide, TimeInForce
 from nautilus_trader.model.objects import Quantity, Price
 from nautilus_trader.model.identifiers import ClientOrderId, InstrumentId
 from nautilus_trader.trading.strategy import Strategy
@@ -271,7 +271,7 @@ class PolymarketBTCIntegration:
         
         # Log market details
         instrument = btc_instruments[0]
-        logger.info(f"  Market details:")
+        logger.info("  Market details:")
         logger.info(f"    Price precision: {instrument.price_precision}")
         logger.info(f"    Size precision: {instrument.size_precision}")
         logger.info(f"    Min quantity: {instrument.min_quantity}")

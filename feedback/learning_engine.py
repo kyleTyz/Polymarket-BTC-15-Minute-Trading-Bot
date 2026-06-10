@@ -2,10 +2,9 @@
 Learning Engine
 Learns from trading performance to optimize strategy weights
 """
-import asyncio
 from decimal import Decimal
 from datetime import datetime, timedelta
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List
 from dataclasses import dataclass
 from loguru import logger
 

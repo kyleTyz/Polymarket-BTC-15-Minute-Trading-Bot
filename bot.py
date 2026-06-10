@@ -48,7 +48,7 @@ from nautilus_trader.adapters.polymarket.factories import (
     PolymarketLiveExecClientFactory,
 )
 from nautilus_trader.trading.strategy import Strategy
-from nautilus_trader.model.identifiers import InstrumentId, ClientOrderId
+from nautilus_trader.model.identifiers import ClientOrderId
 from nautilus_trader.model.enums import OrderSide, TimeInForce
 from nautilus_trader.model.objects import Quantity
 from nautilus_trader.model.data import QuoteTick
@@ -69,6 +69,8 @@ from execution.risk_engine import get_risk_engine
 from monitoring.performance_tracker import get_performance_tracker
 from monitoring.grafana_exporter import get_grafana_exporter
 from feedback.learning_engine import get_learning_engine
+from data_sources.coinbase.adapter import get_coinbase_source
+from data_sources.news_social.adapter import get_news_social_source
 load_dotenv()
 from patch_market_orders import apply_market_order_patch
 patch_applied = apply_market_order_patch()
@@ -223,6 +225,10 @@ class IntegratedBTCStrategy(Strategy):
             self.grafana_exporter = get_grafana_exporter()
         else:
             self.grafana_exporter = None
+
+        # Persistent Data Sources
+        self.coinbase_source = get_coinbase_source()
+        self.news_social_source = get_news_social_source()
 
         # Price history
         self.price_history = []
@@ -485,7 +491,7 @@ class IntegratedBTCStrategy(Strategy):
                 # CRITICAL FIX: Subscribe immediately!
                 # =========================================================================
                 self.subscribe_quote_ticks(self.instrument_id)
-                logger.info(f"  ✓ SUBSCRIBED to current market")
+                logger.info("  ✓ SUBSCRIBED to current market")
                 break
         
         if self.current_instrument_index == -1 and btc_instruments:
@@ -512,7 +518,7 @@ class IntegratedBTCStrategy(Strategy):
 
             # Subscribe so we get ticks when it opens
             self.subscribe_quote_ticks(self.instrument_id)
-            logger.info(f"  ✓ SUBSCRIBED to future market")
+            logger.info("  ✓ SUBSCRIBED to future market")
             # Block trading until the market actually opens (timer loop sets _market_open flag)
             self._waiting_for_market_open = True
             
@@ -559,7 +565,7 @@ class IntegratedBTCStrategy(Strategy):
         # Reset trade timer so we trade at the NEXT quote we receive
         # Use -1 so any interval will trigger (same as startup)
         self.last_trade_time = -1
-        logger.info(f"  Trade timer reset — will trade on next tick")
+        logger.info("  Trade timer reset — will trade on next tick")
         
         self.subscribe_quote_ticks(self.instrument_id)
         return True
@@ -658,7 +664,7 @@ class IntegratedBTCStrategy(Strategy):
                 self._stable_tick_count += 1
                 if self._stable_tick_count >= 1:
                     self._market_stable = True
-                    logger.info(f"✓ Market STABLE immediately")
+                    logger.info("✓ Market STABLE immediately")
                 else:
                     return
 
@@ -777,76 +783,63 @@ class IntegratedBTCStrategy(Strategy):
     async def _fetch_market_context(self, current_price: Decimal) -> dict:
         """
         Fetch REAL external data to populate signal processor metadata.
-
-        Returns a dict with:
-          - sentiment_score (float 0-100): live Fear & Greed index, or None
-          - spot_price (float): live BTC-USD from Coinbase, or None
-          - deviation (float): polymarket price vs SMA-20 (always computed)
-          - momentum (float): 5-period rate of change (always computed)
-          - volatility (float): price std-dev over last 20 ticks (always computed)
+        Uses persistent sessions and parallelizes requests for speed.
         """
         current_price_float = float(current_price)
 
         # --- Always-available stats from local price_history ---
         recent_prices = [float(p) for p in self.price_history[-20:]]
-        sma_20 = sum(recent_prices) / len(recent_prices)
-        deviation = (current_price_float - sma_20) / sma_20
+        sma_20 = sum(recent_prices) / len(recent_prices) if recent_prices else 0.0
+        deviation = (current_price_float - sma_20) / sma_20 if sma_20 != 0 else 0.0
         momentum = (
             (current_price_float - float(self.price_history[-5])) / float(self.price_history[-5])
             if len(self.price_history) >= 5 else 0.0
         )
-        variance = sum((p - sma_20) ** 2 for p in recent_prices) / len(recent_prices)
+        variance = sum((p - sma_20) ** 2 for p in recent_prices) / len(recent_prices) if recent_prices else 0.0
         volatility = math.sqrt(variance)
 
         metadata = {
             "deviation": deviation,
             "momentum": momentum,
             "volatility": volatility,
-            # Tick buffer for TickVelocityProcessor
             "tick_buffer": list(self._tick_buffer),
-            # YES token id for OrderBookImbalanceProcessor
             "yes_token_id": self._yes_token_id,
         }
 
-        # --- Real sentiment: Fear & Greed Index via NewsSocialDataSource ---
-        try:
-            from data_sources.news_social.adapter import NewsSocialDataSource
-            news_source = NewsSocialDataSource()
-            await news_source.connect()
-            fg = await news_source.get_fear_greed_index()
-            await news_source.disconnect()
-            if fg and "value" in fg:
-                metadata["sentiment_score"] = float(fg["value"])
-                metadata["sentiment_classification"] = fg.get("classification", "")
-                logger.info(
-                    f"Fear & Greed: {metadata['sentiment_score']:.0f} "
-                    f"({metadata['sentiment_classification']})"
-                )
-            else:
-                logger.warning("Fear & Greed fetch returned no data — sentiment processor skipped")
-        except Exception as e:
-            logger.warning(f"Could not fetch Fear & Greed index: {e} — sentiment processor skipped")
+        async def fetch_fg():
+            try:
+                if not self.news_social_source.session:
+                    await self.news_social_source.connect()
+                return await self.news_social_source.get_fear_greed_index()
+            except Exception as e:
+                logger.warning(f"Could not fetch Fear & Greed index: {e}")
+                return None
 
-        # --- Real spot price: Coinbase BTC-USD REST API ---
-        try:
-            from data_sources.coinbase.adapter import CoinbaseDataSource
-            coinbase = CoinbaseDataSource()
-            await coinbase.connect()
-            spot = await coinbase.get_current_price()
-            await coinbase.disconnect()
-            if spot:
-                metadata["spot_price"] = float(spot)
-                logger.info(f"Coinbase spot price: ${float(spot):,.2f}")
-            else:
-                logger.warning("Coinbase price fetch returned None — divergence processor skipped")
-        except Exception as e:
-            logger.warning(f"Could not fetch Coinbase spot price: {e} — divergence processor skipped")
+        async def fetch_spot():
+            try:
+                if not self.coinbase_source.session:
+                    await self.coinbase_source.connect()
+                return await self.coinbase_source.get_current_price()
+            except Exception as e:
+                logger.warning(f"Could not fetch Coinbase spot price: {e}")
+                return None
+
+        # Fetch in parallel
+        fg, spot = await asyncio.gather(fetch_fg(), fetch_spot())
+
+        if fg and "value" in fg:
+            metadata["sentiment_score"] = float(fg["value"])
+            metadata["sentiment_classification"] = fg.get("classification", "")
+            logger.info(f"Fear & Greed: {metadata['sentiment_score']:.0f} ({metadata['sentiment_classification']})")
+
+        if spot:
+            metadata["spot_price"] = float(spot)
+            logger.info(f"Coinbase spot price: ${float(spot):,.2f}")
 
         logger.info(
-            f"Market context — deviation={deviation:.2%}, "
-            f"momentum={momentum:.2%}, volatility={volatility:.4f}, "
-            f"sentiment={'%.0f' % metadata['sentiment_score'] if 'sentiment_score' in metadata else 'N/A'}, "
-            f"spot=${'%.2f' % metadata['spot_price'] if 'spot_price' in metadata else 'N/A'}"
+            f"Market context — deviation={deviation:.2%}, momentum={momentum:.2%}, "
+            f"volatility={volatility:.4f}, sentiment={'%.0f' % metadata.get('sentiment_score', 0) if 'sentiment_score' in metadata else 'N/A'}, "
+            f"spot=${'%.2f' % metadata.get('spot_price', 0) if 'spot_price' in metadata else 'N/A'}"
         )
         return metadata
 
@@ -1125,10 +1118,10 @@ class IntegratedBTCStrategy(Strategy):
 
             self.submit_order(order)
 
-            logger.info(f"REAL ORDER SUBMITTED!")
+            logger.info("REAL ORDER SUBMITTED!")
             logger.info(f"  Order ID: {unique_id}")
             logger.info(f"  Direction: {trade_label}")
-            logger.info(f"  Side: BUY")
+            logger.info("  Side: BUY")
             logger.info(f"  Token Quantity: {token_qty:.6f}")
             logger.info(f"  Estimated Cost: ~${max_usd_amount:.2f}")
             logger.info(f"  Price: ${trade_price:.4f}")
@@ -1247,7 +1240,7 @@ class IntegratedBTCStrategy(Strategy):
 
     def on_order_filled(self, event):
         logger.info("=" * 80)
-        logger.info(f"ORDER FILLED!")
+        logger.info("ORDER FILLED!")
         logger.info(f"  Order: {event.client_order_id}")
         logger.info(f"  Fill Price: ${float(event.last_px):.4f}")
         logger.info(f"  Quantity: {float(event.last_qty):.6f}")
@@ -1256,7 +1249,7 @@ class IntegratedBTCStrategy(Strategy):
 
     def on_order_denied(self, event):
         logger.error("=" * 80)
-        logger.error(f"ORDER DENIED!")
+        logger.error("ORDER DENIED!")
         logger.error(f"  Order: {event.client_order_id}")
         logger.error(f"  Reason: {event.reason}")
         logger.error("=" * 80)
@@ -1280,7 +1273,6 @@ class IntegratedBTCStrategy(Strategy):
     # ------------------------------------------------------------------
 
     def _start_grafana_sync(self):
-        import asyncio
         try:
             loop = asyncio.new_event_loop()
             asyncio.set_event_loop(loop)
@@ -1292,13 +1284,31 @@ class IntegratedBTCStrategy(Strategy):
     def on_stop(self):
         logger.info("Integrated BTC strategy stopped")
         logger.info(f"Total paper trades recorded: {len(self.paper_trades)}")
+
+        # Stop signal processors (closes persistent clients)
+        self.orderbook_processor.stop()
+        self.deribit_pcr_processor.stop()
+
         if self.grafana_exporter:
-            import asyncio
             try:
                 loop = asyncio.new_event_loop()
                 loop.run_until_complete(self.grafana_exporter.stop())
             except Exception:
                 pass
+
+        # Disconnect data sources
+        async def cleanup():
+            await self.news_social_source.disconnect()
+            await self.coinbase_source.disconnect()
+
+        try:
+            loop = asyncio.get_event_loop()
+            if loop.is_running():
+                loop.create_task(cleanup())
+            else:
+                loop.run_until_complete(cleanup())
+        except Exception as e:
+            logger.warning(f"Error during data source cleanup: {e}")
 
 # ---------------------------------------------------------------------------
 # Runner
@@ -1326,7 +1336,7 @@ def run_integrated_bot(simulation: bool = False, enable_grafana: bool = True, te
         except Exception as e:
             logger.warning(f"Could not set Redis simulation mode: {e}")
 
-    print(f"\nConfiguration:")
+    print("\nConfiguration:")
     print(f"  Initial Mode: {'SIMULATION' if simulation else 'LIVE TRADING'}")
     print(f"  Redis Control: {'Enabled' if redis_client else 'Disabled'}")
     print(f"  Grafana: {'Enabled' if enable_grafana else 'Disabled'}")

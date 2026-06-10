@@ -2,18 +2,16 @@
 Custom Data Provider for NautilusTrader
 Bridges our ingestion layer to Nautilus data engine
 """
-import asyncio
 from datetime import datetime
 from decimal import Decimal
-from typing import Optional, List
+from typing import Optional
 from collections import defaultdict
 
-from nautilus_trader.model.data import QuoteTick, TradeTick, Bar, BarType
+from nautilus_trader.model.data import QuoteTick, TradeTick
 from nautilus_trader.model.identifiers import InstrumentId, TradeId
-from nautilus_trader.model.enums import AggressorSide, BarAggregation, PriceType
+from nautilus_trader.model.enums import AggressorSide
 from nautilus_trader.model.objects import Price, Quantity
 from nautilus_trader.common.component import LiveClock, Logger
-from nautilus_trader.common.providers import InstrumentProvider
 from nautilus_trader.data.engine import DataEngine
 from loguru import logger as loguru_logger
 import os
