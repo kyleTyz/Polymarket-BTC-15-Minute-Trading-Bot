@@ -79,6 +79,12 @@ class DeribitPCRProcessor(BaseSignalProcessor):
         self.cache_seconds = cache_seconds
         self.min_confidence = min_confidence
 
+        # Persistent HTTP client for connection pooling
+        self._client = httpx.Client(
+            timeout=8.0,
+            limits=httpx.Limits(max_keepalive_connections=2, max_connections=5)
+        )
+
         # Cache
         self._cached_result: Optional[Dict] = None
         self._cache_time: Optional[datetime] = None
@@ -90,9 +96,13 @@ class DeribitPCRProcessor(BaseSignalProcessor):
             f"max_dte={max_days_to_expiry}d"
         )
 
-    def _get_client(self) -> httpx.Client:
-        """Return a synchronous httpx client (safe inside NautilusTrader's event loop)."""
-        return httpx.Client(timeout=8.0)
+    def stop(self) -> None:
+        """Close the persistent HTTP client."""
+        try:
+            self._client.close()
+            logger.info(f"Closed persistent HTTP client for {self.name}")
+        except Exception as e:
+            logger.error(f"Error closing client for {self.name}: {e}")
 
     def _parse_dte(self, instrument_name: str) -> Optional[int]:
         """
@@ -114,13 +124,12 @@ class DeribitPCRProcessor(BaseSignalProcessor):
     def _fetch_pcr(self) -> Optional[Dict]:
         """Fetch and compute PCR from Deribit synchronously."""
         try:
-            with self._get_client() as client:
-                resp = client.get(
-                    DERIBIT_URL,
-                    params={"currency": "BTC", "kind": "option"},
-                )
-                resp.raise_for_status()
-                data = resp.json()
+            resp = self._client.get(
+                DERIBIT_URL,
+                params={"currency": "BTC", "kind": "option"},
+            )
+            resp.raise_for_status()
+            data = resp.json()
 
             summaries = data.get("result", [])
             if not summaries:
