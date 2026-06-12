@@ -73,6 +73,7 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
         min_book_volume: float = 50.0,        # ignore books with < $50 total (illiquid)
         min_confidence: float = 0.55,
         top_levels: int = 10,                 # how many price levels to consider
+        http_client: Optional[httpx.Client] = None,
     ):
         super().__init__("OrderBookImbalance")
 
@@ -82,7 +83,9 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
         self.min_confidence = min_confidence
         self.top_levels = top_levels
 
-        # HTTP client created fresh per request (synchronous, safe in Nautilus event loop)
+        # Shared HTTP client for connection pooling
+        self._client = http_client
+        self._client_owned = False
         self._cache: Optional[Dict] = None
 
         logger.info(
@@ -93,19 +96,29 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
         )
 
     def _get_client(self) -> httpx.Client:
-        """Return a synchronous httpx client (safe inside NautilusTrader's event loop)."""
-        return httpx.Client(timeout=5.0)
+        """Return the shared client or create a temporary one."""
+        if self._client:
+            return self._client
+        self._client = httpx.Client(timeout=5.0)
+        self._client_owned = True
+        return self._client
+
+    def stop(self) -> None:
+        """Close client if owned by this processor."""
+        if self._client and self._client_owned:
+            self._client.close()
+            logger.info("OrderBookImbalanceProcessor: Closed owned HTTP client")
 
     def fetch_order_book(self, token_id: str) -> Optional[Dict]:
         """Fetch order book from Polymarket CLOB synchronously."""
         try:
-            with self._get_client() as client:
-                resp = client.get(
-                    f"{CLOB_BASE}/book",
-                    params={"token_id": token_id},
-                )
-                resp.raise_for_status()
-                return resp.json()
+            client = self._get_client()
+            resp = client.get(
+                f"{CLOB_BASE}/book",
+                params={"token_id": token_id},
+            )
+            resp.raise_for_status()
+            return resp.json()
         except Exception as e:
             logger.warning(f"OrderBook fetch failed for {token_id[:16]}…: {e}")
             return None
