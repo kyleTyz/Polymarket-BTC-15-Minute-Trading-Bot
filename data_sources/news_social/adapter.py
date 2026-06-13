@@ -22,7 +22,7 @@ class NewsSocialDataSource:
     
     def __init__(self):
         """Initialize news/social data source."""
-        self.session: Optional[httpx.AsyncClient] = None
+        self.session: Optional[httpx.Client] = None
         
         # API endpoints (free tier alternatives)
         self.news_api_url = "https://cryptopanic.com/api/v1/posts/"
@@ -34,21 +34,24 @@ class NewsSocialDataSource:
         
         logger.info("Initialized News/Social data source")
     
-    async def connect(self) -> bool:
+    def connect(self) -> bool:
         """
         Connect to APIs.
         
         Returns:
             True if connection successful
         """
+        if self.session is not None:
+            return True
+
         try:
-            self.session = httpx.AsyncClient(
+            self.session = httpx.Client(
                 timeout=30.0,
                 headers={"User-Agent": "PolymarketBot/1.0"}
             )
             
             # Test connection with Fear & Greed Index (no API key needed)
-            response = await self.session.get(self.sentiment_api_url)
+            response = self.session.get(self.sentiment_api_url)
             response.raise_for_status()
             
             logger.info("✓ Connected to News/Social APIs")
@@ -56,15 +59,19 @@ class NewsSocialDataSource:
             
         except Exception as e:
             logger.error(f"Failed to connect to News APIs: {e}")
+            if self.session:
+                self.session.close()
+                self.session = None
             return False
     
-    async def disconnect(self) -> None:
+    def disconnect(self) -> None:
         """Close connections."""
         if self.session:
-            await self.session.aclose()
+            self.session.close()
+            self.session = None
             logger.info("Disconnected from News/Social APIs")
     
-    async def get_fear_greed_index(self) -> Optional[Dict[str, Any]]:
+    def get_fear_greed_index(self) -> Optional[Dict[str, Any]]:
         """
         Get Fear & Greed Index (0-100).
         
@@ -72,7 +79,9 @@ class NewsSocialDataSource:
             Dict with value, classification, and timestamp
         """
         try:
-            response = await self.session.get(self.sentiment_api_url)
+            if not self.session:
+                self.connect()
+            response = self.session.get(self.sentiment_api_url)
             response.raise_for_status()
             
             data = response.json()
@@ -94,7 +103,7 @@ class NewsSocialDataSource:
             logger.error(f"Error fetching Fear & Greed Index: {e}")
             return None
     
-    async def get_crypto_news(
+    def get_crypto_news(
         self,
         filter_: str = "hot",  # "rising", "hot", "bullish", "bearish"
         currencies: str = "BTC",
@@ -123,7 +132,9 @@ class NewsSocialDataSource:
                 "public": "true",
             }
             
-            response = await self.session.get(self.news_api_url, params=params)
+            if not self.session:
+                self.connect()
+            response = self.session.get(self.news_api_url, params=params)
             
             # If no API key, return cached or empty
             if response.status_code == 401:
@@ -151,7 +162,7 @@ class NewsSocialDataSource:
             logger.error(f"Error fetching crypto news: {e}")
             return self._last_news
     
-    async def get_sentiment_score(self) -> Optional[float]:
+    def get_sentiment_score(self) -> Optional[float]:
         """
         Calculate aggregate sentiment score (0-100).
         
@@ -162,14 +173,14 @@ class NewsSocialDataSource:
         """
         try:
             # Get Fear & Greed Index
-            fg_data = await self.get_fear_greed_index()
+            fg_data = self.get_fear_greed_index()
             if not fg_data:
                 return None
             
             fg_score = fg_data["value"]
             
             # Try to get news sentiment
-            news = await self.get_crypto_news(limit=10)
+            news = self.get_crypto_news(limit=10)
             
             if news:
                 # Calculate news sentiment
@@ -209,7 +220,7 @@ class NewsSocialDataSource:
         """Get cached news articles."""
         return self._last_news
     
-    async def health_check(self) -> bool:
+    def health_check(self) -> bool:
         """
         Check if data source is healthy.
         
@@ -217,7 +228,7 @@ class NewsSocialDataSource:
             True if healthy
         """
         try:
-            sentiment = await self.get_fear_greed_index()
+            sentiment = self.get_fear_greed_index()
             return sentiment is not None
         except:
             return False
