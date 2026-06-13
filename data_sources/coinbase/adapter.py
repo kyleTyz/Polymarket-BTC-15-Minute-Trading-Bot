@@ -35,7 +35,7 @@ class CoinbaseDataSource:
         """
         self.base_url = base_url
         self.product_id = product_id
-        self.session: Optional[httpx.AsyncClient] = None
+        self.session: Optional[httpx.Client] = None
         
         # Cache
         self._last_price: Optional[Decimal] = None
@@ -43,15 +43,18 @@ class CoinbaseDataSource:
         
         logger.info(f"Initialized Coinbase data source for {product_id}")
     
-    async def connect(self) -> bool:
+    def connect(self) -> bool:
         """
         Connect to Coinbase API.
         
         Returns:
             True if connection successful
         """
+        if self.session is not None:
+            return True
+
         try:
-            self.session = httpx.AsyncClient(
+            self.session = httpx.Client(
                 base_url=self.base_url,
                 timeout=30.0,
                 headers={
@@ -61,7 +64,7 @@ class CoinbaseDataSource:
             )
             
             # Test connection
-            response = await self.session.get(f"/products/{self.product_id}")
+            response = self.session.get(f"/products/{self.product_id}")
             response.raise_for_status()
             
             logger.info("✓ Connected to Coinbase API")
@@ -69,15 +72,19 @@ class CoinbaseDataSource:
             
         except Exception as e:
             logger.error(f"Failed to connect to Coinbase: {e}")
+            if self.session:
+                self.session.close()
+                self.session = None
             return False
     
-    async def disconnect(self) -> None:
+    def disconnect(self) -> None:
         """Close connection."""
         if self.session:
-            await self.session.aclose()
+            self.session.close()
+            self.session = None
             logger.info("Disconnected from Coinbase API")
     
-    async def get_current_price(self) -> Optional[Decimal]:
+    def get_current_price(self) -> Optional[Decimal]:
         """
         Get current BTC price.
         
@@ -85,7 +92,9 @@ class CoinbaseDataSource:
             Current price or None if error
         """
         try:
-            response = await self.session.get(f"/products/{self.product_id}/ticker")
+            if not self.session:
+                self.connect()
+            response = self.session.get(f"/products/{self.product_id}/ticker")
             response.raise_for_status()
             
             data = response.json()
@@ -101,7 +110,7 @@ class CoinbaseDataSource:
             logger.error(f"Error fetching Coinbase price: {e}")
             return None
     
-    async def get_order_book(self, level: int = 2) -> Optional[Dict[str, Any]]:
+    def get_order_book(self, level: int = 2) -> Optional[Dict[str, Any]]:
         """
         Get order book data.
         
@@ -112,7 +121,9 @@ class CoinbaseDataSource:
             Order book dict with bids and asks
         """
         try:
-            response = await self.session.get(
+            if not self.session:
+                self.connect()
+            response = self.session.get(
                 f"/products/{self.product_id}/book",
                 params={"level": level}
             )
@@ -136,7 +147,7 @@ class CoinbaseDataSource:
             logger.error(f"Error fetching Coinbase order book: {e}")
             return None
     
-    async def get_24h_stats(self) -> Optional[Dict[str, Any]]:
+    def get_24h_stats(self) -> Optional[Dict[str, Any]]:
         """
         Get 24-hour statistics.
         
@@ -144,7 +155,9 @@ class CoinbaseDataSource:
             Dict with open, high, low, volume, etc.
         """
         try:
-            response = await self.session.get(f"/products/{self.product_id}/stats")
+            if not self.session:
+                self.connect()
+            response = self.session.get(f"/products/{self.product_id}/stats")
             response.raise_for_status()
             
             data = response.json()
@@ -162,7 +175,7 @@ class CoinbaseDataSource:
             logger.error(f"Error fetching Coinbase 24h stats: {e}")
             return None
     
-    async def get_recent_trades(self, limit: int = 100) -> List[Dict[str, Any]]:
+    def get_recent_trades(self, limit: int = 100) -> List[Dict[str, Any]]:
         """
         Get recent trades.
         
@@ -173,7 +186,9 @@ class CoinbaseDataSource:
             List of recent trades
         """
         try:
-            response = await self.session.get(
+            if not self.session:
+                self.connect()
+            response = self.session.get(
                 f"/products/{self.product_id}/trades",
                 params={"limit": limit}
             )
@@ -197,7 +212,7 @@ class CoinbaseDataSource:
             logger.error(f"Error fetching Coinbase trades: {e}")
             return []
     
-    async def get_candles(
+    def get_candles(
         self,
         granularity: int = 300,  # 5 minutes
         limit: int = 100
@@ -213,7 +228,9 @@ class CoinbaseDataSource:
             List of candle data
         """
         try:
-            response = await self.session.get(
+            if not self.session:
+                self.connect()
+            response = self.session.get(
                 f"/products/{self.product_id}/candles",
                 params={"granularity": granularity}
             )
@@ -249,7 +266,7 @@ class CoinbaseDataSource:
         """Get time of last price update."""
         return self._last_update
     
-    async def health_check(self) -> bool:
+    def health_check(self) -> bool:
         """
         Check if data source is healthy.
         
@@ -257,7 +274,7 @@ class CoinbaseDataSource:
             True if healthy
         """
         try:
-            price = await self.get_current_price()
+            price = self.get_current_price()
             return price is not None
         except:
             return False
