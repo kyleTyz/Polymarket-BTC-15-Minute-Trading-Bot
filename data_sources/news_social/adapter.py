@@ -64,6 +64,37 @@ class NewsSocialDataSource:
             await self.session.aclose()
             logger.info("Disconnected from News/Social APIs")
     
+    def get_fear_greed_index_sync(self) -> Optional[Dict[str, Any]]:
+        """
+        Get Fear & Greed Index (Synchronous using shared client).
+
+        Returns:
+            Dict with value, classification, and timestamp
+        """
+        try:
+            client = get_shared_client()
+            response = client.get(self.sentiment_api_url)
+            response.raise_for_status()
+
+            data = response.json()
+            current = data["data"][0]
+
+            sentiment = {
+                "timestamp": datetime.fromtimestamp(int(current["timestamp"])),
+                "value": int(current["value"]),  # 0-100
+                "classification": current["value_classification"],  # "Extreme Fear", "Fear", etc.
+                "time_until_update": current.get("time_until_update"),
+            }
+
+            self._last_sentiment = sentiment
+
+            logger.debug(f"Fear & Greed Index (sync): {sentiment['value']} ({sentiment['classification']})")
+            return sentiment
+
+        except Exception as e:
+            logger.error(f"Error fetching Fear & Greed Index (sync): {e}")
+            return None
+
     async def get_fear_greed_index(self) -> Optional[Dict[str, Any]]:
         """
         Get Fear & Greed Index (0-100).
@@ -222,6 +253,19 @@ class NewsSocialDataSource:
         except:
             return False
 
+
+# Global persistent synchronous client for connection pooling
+_shared_sync_client: Optional[httpx.Client] = None
+
+def get_shared_client() -> httpx.Client:
+    """Get or create a shared synchronous httpx client."""
+    global _shared_sync_client
+    if _shared_sync_client is None:
+        _shared_sync_client = httpx.Client(
+            timeout=30.0,
+            headers={"User-Agent": "PolymarketBot/1.0"}
+        )
+    return _shared_sync_client
 
 # Singleton instance
 _news_instance: Optional[NewsSocialDataSource] = None
