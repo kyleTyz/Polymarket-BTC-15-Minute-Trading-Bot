@@ -36,6 +36,7 @@ class CoinbaseDataSource:
         self.base_url = base_url
         self.product_id = product_id
         self.session: Optional[httpx.AsyncClient] = None
+        self._sync_client: Optional[httpx.Client] = None
         
         # Cache
         self._last_price: Optional[Decimal] = None
@@ -75,11 +76,29 @@ class CoinbaseDataSource:
         """Close connection."""
         if self.session:
             await self.session.aclose()
-            logger.info("Disconnected from Coinbase API")
+            self.session = None
+            logger.info("Disconnected from Coinbase API (async)")
+        if self._sync_client:
+            self._sync_client.close()
+            self._sync_client = None
+            logger.info("Disconnected from Coinbase API (sync)")
     
+    def _get_sync_client(self) -> httpx.Client:
+        """Get or create persistent synchronous client."""
+        if self._sync_client is None:
+            self._sync_client = httpx.Client(
+                base_url=self.base_url,
+                timeout=30.0,
+                headers={
+                    "User-Agent": "PolymarketBot/1.0",
+                    "Accept": "application/json",
+                }
+            )
+        return self._sync_client
+
     async def get_current_price(self) -> Optional[Decimal]:
         """
-        Get current BTC price.
+        Get current BTC price (async).
         
         Returns:
             Current price or None if error
@@ -99,6 +118,30 @@ class CoinbaseDataSource:
             
         except Exception as e:
             logger.error(f"Error fetching Coinbase price: {e}")
+            return None
+
+    def get_current_price_sync(self) -> Optional[Decimal]:
+        """
+        Get current BTC price (sync).
+        Leverages persistent connection pooling.
+
+        Returns:
+            Current price or None if error
+        """
+        try:
+            client = self._get_sync_client()
+            response = client.get(f"/products/{self.product_id}/ticker")
+            response.raise_for_status()
+
+            data = response.json()
+            price = Decimal(str(data["price"]))
+
+            self._last_price = price
+            self._last_update = datetime.now()
+
+            return price
+        except Exception as e:
+            logger.error(f"Error fetching Coinbase price (sync): {e}")
             return None
     
     async def get_order_book(self, level: int = 2) -> Optional[Dict[str, Any]]:
