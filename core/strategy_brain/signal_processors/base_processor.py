@@ -121,6 +121,10 @@ class BaseSignalProcessor(ABC):
     def disable(self) -> None:
         """Disable this processor."""
         self._enabled = False
+
+    def stop(self) -> None:
+        """Standard resource cleanup for processors."""
+        pass
     
     @property
     def is_enabled(self) -> bool:
