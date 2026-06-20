@@ -137,6 +137,13 @@ class BaseSignalProcessor(ABC):
         self._signals_generated += 1
         self._last_signal = signal
     
+    def stop(self) -> None:
+        """
+        Cleanup resources when processor is stopped.
+        Override in subclasses if needed.
+        """
+        pass
+
     def get_stats(self) -> Dict[str, Any]:
         """Get processor statistics."""
         return {
