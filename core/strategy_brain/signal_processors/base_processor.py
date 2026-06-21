@@ -150,3 +150,10 @@ class BaseSignalProcessor(ABC):
                 "score": self._last_signal.score,
             } if self._last_signal else None
         }
+
+    def stop(self) -> None:
+        """
+        Cleanup resources before stopping.
+        Override in subclasses to close persistent connections.
+        """
+        pass

@@ -23,6 +23,8 @@ class NewsSocialDataSource:
     def __init__(self):
         """Initialize news/social data source."""
         self.session: Optional[httpx.AsyncClient] = None
+        # Persistent synchronous client for connection pooling
+        self._sync_client: Optional[httpx.Client] = None
         
         # API endpoints (free tier alternatives)
         self.news_api_url = "https://cryptopanic.com/api/v1/posts/"
@@ -62,11 +64,15 @@ class NewsSocialDataSource:
         """Close connections."""
         if self.session:
             await self.session.aclose()
-            logger.info("Disconnected from News/Social APIs")
+            self.session = None
+        if self._sync_client:
+            self._sync_client.close()
+            self._sync_client = None
+        logger.info("Disconnected from News/Social APIs")
     
     async def get_fear_greed_index(self) -> Optional[Dict[str, Any]]:
         """
-        Get Fear & Greed Index (0-100).
+        Get Fear & Greed Index (0-100) asynchronously.
         
         Returns:
             Dict with value, classification, and timestamp
@@ -92,6 +98,42 @@ class NewsSocialDataSource:
             
         except Exception as e:
             logger.error(f"Error fetching Fear & Greed Index: {e}")
+            return None
+
+    def get_fear_greed_index_sync(self) -> Optional[Dict[str, Any]]:
+        """
+        Get Fear & Greed Index (0-100) synchronously using persistent client.
+
+        Returns:
+            Dict with value, classification, and timestamp
+        """
+        try:
+            if not self._sync_client:
+                self._sync_client = httpx.Client(
+                    timeout=30.0,
+                    headers={"User-Agent": "PolymarketBot/1.0"}
+                )
+
+            response = self._sync_client.get(self.sentiment_api_url)
+            response.raise_for_status()
+
+            data = response.json()
+            current = data["data"][0]
+
+            sentiment = {
+                "timestamp": datetime.fromtimestamp(int(current["timestamp"])),
+                "value": int(current["value"]),  # 0-100
+                "classification": current["value_classification"],  # "Extreme Fear", "Fear", etc.
+                "time_until_update": current.get("time_until_update"),
+            }
+
+            self._last_sentiment = sentiment
+
+            logger.debug(f"Fear & Greed Index (sync): {sentiment['value']} ({sentiment['classification']})")
+            return sentiment
+
+        except Exception as e:
+            logger.error(f"Error fetching Fear & Greed Index (sync): {e}")
             return None
     
     async def get_crypto_news(
