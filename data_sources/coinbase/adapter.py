@@ -36,6 +36,7 @@ class CoinbaseDataSource:
         self.base_url = base_url
         self.product_id = product_id
         self.session: Optional[httpx.AsyncClient] = None
+        self.sync_session: Optional[httpx.Client] = None
         
         # Cache
         self._last_price: Optional[Decimal] = None
@@ -51,20 +52,26 @@ class CoinbaseDataSource:
             True if connection successful
         """
         try:
+            headers = {
+                "User-Agent": "PolymarketBot/1.0",
+                "Accept": "application/json",
+            }
             self.session = httpx.AsyncClient(
                 base_url=self.base_url,
                 timeout=30.0,
-                headers={
-                    "User-Agent": "PolymarketBot/1.0",
-                    "Accept": "application/json",
-                }
+                headers=headers
+            )
+            self.sync_session = httpx.Client(
+                base_url=self.base_url,
+                timeout=30.0,
+                headers=headers
             )
             
             # Test connection
             response = await self.session.get(f"/products/{self.product_id}")
             response.raise_for_status()
             
-            logger.info("✓ Connected to Coinbase API")
+            logger.info("✓ Connected to Coinbase API (async)")
             return True
             
         except Exception as e:
@@ -75,7 +82,43 @@ class CoinbaseDataSource:
         """Close connection."""
         if self.session:
             await self.session.aclose()
-            logger.info("Disconnected from Coinbase API")
+            logger.info("Disconnected from Coinbase API (async)")
+
+    def connect_sync(self) -> bool:
+        """
+        Connect to Coinbase API synchronously.
+
+        Returns:
+            True if connection successful
+        """
+        try:
+            headers = {
+                "User-Agent": "PolymarketBot/1.0",
+                "Accept": "application/json",
+            }
+            if not self.sync_session:
+                self.sync_session = httpx.Client(
+                    base_url=self.base_url,
+                    timeout=30.0,
+                    headers=headers
+                )
+
+            # Test connection
+            response = self.sync_session.get(f"/products/{self.product_id}")
+            response.raise_for_status()
+
+            logger.info("✓ Connected to Coinbase API (sync)")
+            return True
+
+        except Exception as e:
+            logger.error(f"Failed to connect to Coinbase (sync): {e}")
+            return False
+
+    def disconnect_sync(self) -> None:
+        """Close synchronous connection."""
+        if self.sync_session:
+            self.sync_session.close()
+            logger.info("Disconnected from Coinbase API (sync)")
     
     async def get_current_price(self) -> Optional[Decimal]:
         """
@@ -99,6 +142,30 @@ class CoinbaseDataSource:
             
         except Exception as e:
             logger.error(f"Error fetching Coinbase price: {e}")
+            return None
+
+    def get_current_price_sync(self) -> Optional[Decimal]:
+        """
+        Get current BTC price synchronously using persistent session.
+
+        Returns:
+            Current price or None if error
+        """
+        if not self.sync_session:
+            return None
+        try:
+            response = self.sync_session.get(f"/products/{self.product_id}/ticker")
+            response.raise_for_status()
+
+            data = response.json()
+            price = Decimal(str(data["price"]))
+
+            self._last_price = price
+            self._last_update = datetime.now()
+
+            return price
+        except Exception as e:
+            logger.error(f"Error fetching Coinbase price (sync): {e}")
             return None
     
     async def get_order_book(self, level: int = 2) -> Optional[Dict[str, Any]]:
