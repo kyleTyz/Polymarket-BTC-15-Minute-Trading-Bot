@@ -58,6 +58,8 @@ from loguru import logger
 import redis
 
 # Import our phases
+from data_sources.coinbase.adapter import get_coinbase_source
+from data_sources.news_social.adapter import get_news_social_source
 from core.strategy_brain.signal_processors.spike_detector import SpikeDetectionProcessor
 from core.strategy_brain.signal_processors.sentiment_processor import SentimentProcessor
 from core.strategy_brain.signal_processors.divergence_processor import PriceDivergenceProcessor
@@ -198,6 +200,12 @@ class IntegratedBTCStrategy(Strategy):
             max_days_to_expiry=2,
             cache_seconds=300,          # refresh every 5 min
         )
+
+        # External data sources with persistent sessions
+        self.coinbase_source = get_coinbase_source()
+        self.news_social_source = get_news_social_source()
+        self.coinbase_source.connect_sync()
+        self.news_social_source.connect_sync()
 
         # Phase 4: Signal Fusion — update weights for 6 processors
         self.fusion_engine = get_fusion_engine()
@@ -752,16 +760,6 @@ class IntegratedBTCStrategy(Strategy):
     # ------------------------------------------------------------------
 
     def _make_trading_decision_sync(self, current_price):
-        from decimal import Decimal
-        price_decimal = Decimal(str(current_price))
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            loop.run_until_complete(self._make_trading_decision(price_decimal))
-        finally:
-            loop.close()
-    
-    def _make_trading_decision_sync(self, current_price):
         """Synchronous wrapper for trading decision (called from executor)."""
         # Convert float back to Decimal for processing
         from decimal import Decimal
@@ -808,13 +806,19 @@ class IntegratedBTCStrategy(Strategy):
             "yes_token_id": self._yes_token_id,
         }
 
-        # --- Real sentiment: Fear & Greed Index via NewsSocialDataSource ---
+        # --- Real sentiment & spot price fetched in parallel using persistent sync sessions ---
         try:
-            from data_sources.news_social.adapter import NewsSocialDataSource
-            news_source = NewsSocialDataSource()
-            await news_source.connect()
-            fg = await news_source.get_fear_greed_index()
-            await news_source.disconnect()
+            # We use asyncio.to_thread for parallel execution of persistent synchronous sessions
+            # to avoid blocking the main async loop and to pool connections across ticks.
+            results = await asyncio.gather(
+                asyncio.to_thread(self.news_social_source.get_fear_greed_index_sync),
+                asyncio.to_thread(self.coinbase_source.get_current_price_sync),
+                return_exceptions=True
+            )
+
+            fg = results[0] if not isinstance(results[0], Exception) else None
+            spot = results[1] if not isinstance(results[1], Exception) else None
+
             if fg and "value" in fg:
                 metadata["sentiment_score"] = float(fg["value"])
                 metadata["sentiment_classification"] = fg.get("classification", "")
@@ -823,24 +827,16 @@ class IntegratedBTCStrategy(Strategy):
                     f"({metadata['sentiment_classification']})"
                 )
             else:
-                logger.warning("Fear & Greed fetch returned no data — sentiment processor skipped")
-        except Exception as e:
-            logger.warning(f"Could not fetch Fear & Greed index: {e} — sentiment processor skipped")
+                logger.warning("Fear & Greed fetch returned no data (or error) — sentiment processor skipped")
 
-        # --- Real spot price: Coinbase BTC-USD REST API ---
-        try:
-            from data_sources.coinbase.adapter import CoinbaseDataSource
-            coinbase = CoinbaseDataSource()
-            await coinbase.connect()
-            spot = await coinbase.get_current_price()
-            await coinbase.disconnect()
             if spot:
                 metadata["spot_price"] = float(spot)
                 logger.info(f"Coinbase spot price: ${float(spot):,.2f}")
             else:
-                logger.warning("Coinbase price fetch returned None — divergence processor skipped")
+                logger.warning("Coinbase price fetch returned None (or error) — divergence processor skipped")
+
         except Exception as e:
-            logger.warning(f"Could not fetch Coinbase spot price: {e} — divergence processor skipped")
+            logger.warning(f"Parallel market context fetch encountered an error: {e}")
 
         logger.info(
             f"Market context — deviation={deviation:.2%}, "
@@ -1292,6 +1288,17 @@ class IntegratedBTCStrategy(Strategy):
     def on_stop(self):
         logger.info("Integrated BTC strategy stopped")
         logger.info(f"Total paper trades recorded: {len(self.paper_trades)}")
+
+        # Cleanup persistent connections
+        if hasattr(self, 'coinbase_source'):
+            self.coinbase_source.disconnect_sync()
+        if hasattr(self, 'news_social_source'):
+            self.news_social_source.disconnect_sync()
+        if hasattr(self, 'orderbook_processor'):
+            self.orderbook_processor.stop()
+        if hasattr(self, 'deribit_pcr_processor'):
+            self.deribit_pcr_processor.stop()
+
         if self.grafana_exporter:
             import asyncio
             try:
