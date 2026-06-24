@@ -150,3 +150,12 @@ class BaseSignalProcessor(ABC):
                 "score": self._last_signal.score,
             } if self._last_signal else None
         }
+
+    def stop(self) -> None:
+        """
+        Stop the processor and clean up resources.
+
+        Subclasses should override this if they have persistent resources
+        (like network sessions) that need to be closed.
+        """
+        pass
