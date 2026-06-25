@@ -35,6 +35,7 @@ SIGNAL LOGIC:
   volume indicates a large player taking a strong position.
 """
 import httpx
+import threading
 from decimal import Decimal
 from datetime import datetime
 from typing import Optional, Dict, Any, List
@@ -82,30 +83,38 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
         self.min_confidence = min_confidence
         self.top_levels = top_levels
 
-        # HTTP client created fresh per request (synchronous, safe in Nautilus event loop)
+        # Persistent HTTP client for connection pooling
+        self._session = httpx.Client(
+            timeout=5.0,
+            headers={"User-Agent": "PolymarketBot/1.0"}
+        )
+        self._lock = threading.Lock()
+
         self._cache: Optional[Dict] = None
 
         logger.info(
             f"Initialized Order Book Imbalance Processor: "
             f"imbalance_threshold={imbalance_threshold:.0%}, "
             f"wall_threshold={wall_threshold:.0%}, "
-            f"min_book_volume=${min_book_volume:.0f}"
+            f"min_book_volume=${min_book_volume:.0f} (persistent)"
         )
 
-    def _get_client(self) -> httpx.Client:
-        """Return a synchronous httpx client (safe inside NautilusTrader's event loop)."""
-        return httpx.Client(timeout=5.0)
+    def stop(self) -> None:
+        """Close persistent session."""
+        with self._lock:
+            if self._session:
+                self._session.close()
+                logger.info("OrderBookImbalanceProcessor session closed")
 
     def fetch_order_book(self, token_id: str) -> Optional[Dict]:
-        """Fetch order book from Polymarket CLOB synchronously."""
+        """Fetch order book from Polymarket CLOB synchronously using persistent session."""
         try:
-            with self._get_client() as client:
-                resp = client.get(
-                    f"{CLOB_BASE}/book",
-                    params={"token_id": token_id},
-                )
-                resp.raise_for_status()
-                return resp.json()
+            resp = self._session.get(
+                f"{CLOB_BASE}/book",
+                params={"token_id": token_id},
+            )
+            resp.raise_for_status()
+            return resp.json()
         except Exception as e:
             logger.warning(f"OrderBook fetch failed for {token_id[:16]}…: {e}")
             return None
@@ -147,15 +156,19 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
         if not self.is_enabled or not metadata:
             return None
 
+        # Optimization: metadata can contain pre-fetched book
+        book = metadata.get("orderbook_data")
         token_id = metadata.get("yes_token_id")
-        if not token_id:
+
+        if not book:
+            if not token_id:
+                return None
+            book = self.fetch_order_book(token_id)
+
+        if not book:
             return None
 
         try:
-            book = self.fetch_order_book(token_id)
-            if not book:
-                return None
-
             bids = book.get("bids", [])
             asks = book.get("asks", [])
 

@@ -33,6 +33,7 @@ API USED (completely free, no auth required):
     - days to expiry (parsed from instrument name)
 """
 import httpx
+import threading
 from decimal import Decimal
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List, Tuple
@@ -79,6 +80,13 @@ class DeribitPCRProcessor(BaseSignalProcessor):
         self.cache_seconds = cache_seconds
         self.min_confidence = min_confidence
 
+        # Persistent HTTP client for connection pooling
+        self._session = httpx.Client(
+            timeout=8.0,
+            headers={"User-Agent": "PolymarketBot/1.0"}
+        )
+        self._lock = threading.Lock()
+
         # Cache
         self._cached_result: Optional[Dict] = None
         self._cache_time: Optional[datetime] = None
@@ -87,12 +95,15 @@ class DeribitPCRProcessor(BaseSignalProcessor):
             f"Initialized Deribit PCR Processor: "
             f"bullish_pcr>{bullish_pcr_threshold}, "
             f"bearish_pcr<{bearish_pcr_threshold}, "
-            f"max_dte={max_days_to_expiry}d"
+            f"max_dte={max_days_to_expiry}d (persistent)"
         )
 
-    def _get_client(self) -> httpx.Client:
-        """Return a synchronous httpx client (safe inside NautilusTrader's event loop)."""
-        return httpx.Client(timeout=8.0)
+    def stop(self) -> None:
+        """Close persistent session."""
+        with self._lock:
+            if self._session:
+                self._session.close()
+                logger.info("DeribitPCRProcessor session closed")
 
     def _parse_dte(self, instrument_name: str) -> Optional[int]:
         """
@@ -111,16 +122,15 @@ class DeribitPCRProcessor(BaseSignalProcessor):
         except Exception:
             return None
 
-    def _fetch_pcr(self) -> Optional[Dict]:
-        """Fetch and compute PCR from Deribit synchronously."""
+    def fetch_pcr_sync(self) -> Optional[Dict]:
+        """Fetch and compute PCR from Deribit synchronously using persistent session."""
         try:
-            with self._get_client() as client:
-                resp = client.get(
-                    DERIBIT_URL,
-                    params={"currency": "BTC", "kind": "option"},
-                )
-                resp.raise_for_status()
-                data = resp.json()
+            resp = self._session.get(
+                DERIBIT_URL,
+                params={"currency": "BTC", "kind": "option"},
+            )
+            resp.raise_for_status()
+            data = resp.json()
 
             summaries = data.get("result", [])
             if not summaries:
@@ -194,7 +204,7 @@ class DeribitPCRProcessor(BaseSignalProcessor):
         historical_prices: list,
         metadata: Dict[str, Any] = None,
     ) -> Optional[TradingSignal]:
-        """Synchronous wrapper — runs async fetch if cache is stale."""
+        """Synchronous wrapper — runs synchronous fetch if cache is stale."""
         if not self.is_enabled:
             return None
 
@@ -214,7 +224,10 @@ class DeribitPCRProcessor(BaseSignalProcessor):
             )
         else:
             try:
-                pcr_data = self._fetch_pcr()
+                # Use metadata if available (pre-fetched)
+                pcr_data = metadata.get("pcr_data") if metadata else None
+                if not pcr_data:
+                    pcr_data = self.fetch_pcr_sync()
             except Exception as e:
                 logger.warning(f"DeribitPCR fetch failed: {e}")
                 return None
