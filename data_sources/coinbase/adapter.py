@@ -2,7 +2,7 @@
 Coinbase Data Source Adapter
 Fetches BTC price data from Coinbase Pro API
 """
-import asyncio
+import threading
 from datetime import datetime
 from decimal import Decimal
 from typing import Optional, List, Dict, Any
@@ -35,7 +35,8 @@ class CoinbaseDataSource:
         """
         self.base_url = base_url
         self.product_id = product_id
-        self.session: Optional[httpx.AsyncClient] = None
+        self.session: Optional[httpx.Client] = None
+        self._lock = threading.Lock()
         
         # Cache
         self._last_price: Optional[Decimal] = None
@@ -43,49 +44,67 @@ class CoinbaseDataSource:
         
         logger.info(f"Initialized Coinbase data source for {product_id}")
     
-    async def connect(self) -> bool:
+    def connect_sync(self) -> bool:
         """
-        Connect to Coinbase API.
+        Connect to Coinbase API synchronously.
         
         Returns:
             True if connection successful
         """
-        try:
-            self.session = httpx.AsyncClient(
-                base_url=self.base_url,
-                timeout=30.0,
-                headers={
-                    "User-Agent": "PolymarketBot/1.0",
-                    "Accept": "application/json",
-                }
-            )
-            
-            # Test connection
-            response = await self.session.get(f"/products/{self.product_id}")
-            response.raise_for_status()
-            
-            logger.info("✓ Connected to Coinbase API")
-            return True
-            
-        except Exception as e:
-            logger.error(f"Failed to connect to Coinbase: {e}")
-            return False
+        with self._lock:
+            if self.session is not None:
+                return True
+            try:
+                self.session = httpx.Client(
+                    base_url=self.base_url,
+                    timeout=30.0,
+                    headers={
+                        "User-Agent": "PolymarketBot/1.0",
+                        "Accept": "application/json",
+                    }
+                )
+
+                # Test connection
+                response = self.session.get(f"/products/{self.product_id}")
+                response.raise_for_status()
+
+                logger.info("✓ Connected to Coinbase API (sync)")
+                return True
+
+            except Exception as e:
+                logger.error(f"Failed to connect to Coinbase: {e}")
+                self.session = None
+                return False
+
+    def disconnect_sync(self) -> None:
+        """Close connection synchronously."""
+        with self._lock:
+            if self.session:
+                self.session.close()
+                self.session = None
+                logger.info("Disconnected from Coinbase API (sync)")
+
+    async def connect(self) -> bool:
+        """Compatibility wrapper for async connect."""
+        return self.connect_sync()
     
     async def disconnect(self) -> None:
-        """Close connection."""
-        if self.session:
-            await self.session.aclose()
-            logger.info("Disconnected from Coinbase API")
+        """Compatibility wrapper for async disconnect."""
+        self.disconnect_sync()
     
-    async def get_current_price(self) -> Optional[Decimal]:
+    def get_current_price_sync(self) -> Optional[Decimal]:
         """
-        Get current BTC price.
+        Get current BTC price synchronously.
         
         Returns:
             Current price or None if error
         """
+        if not self.session:
+            if not self.connect_sync():
+                return None
+
         try:
-            response = await self.session.get(f"/products/{self.product_id}/ticker")
+            response = self.session.get(f"/products/{self.product_id}/ticker")
             response.raise_for_status()
             
             data = response.json()
@@ -100,6 +119,10 @@ class CoinbaseDataSource:
         except Exception as e:
             logger.error(f"Error fetching Coinbase price: {e}")
             return None
+
+    async def get_current_price(self) -> Optional[Decimal]:
+        """Compatibility wrapper for async get_current_price."""
+        return self.get_current_price_sync()
     
     async def get_order_book(self, level: int = 2) -> Optional[Dict[str, Any]]:
         """
@@ -111,8 +134,11 @@ class CoinbaseDataSource:
         Returns:
             Order book dict with bids and asks
         """
+        if not self.session:
+            if not self.connect_sync():
+                return None
         try:
-            response = await self.session.get(
+            response = self.session.get(
                 f"/products/{self.product_id}/book",
                 params={"level": level}
             )
@@ -143,8 +169,11 @@ class CoinbaseDataSource:
         Returns:
             Dict with open, high, low, volume, etc.
         """
+        if not self.session:
+            if not self.connect_sync():
+                return None
         try:
-            response = await self.session.get(f"/products/{self.product_id}/stats")
+            response = self.session.get(f"/products/{self.product_id}/stats")
             response.raise_for_status()
             
             data = response.json()
@@ -172,8 +201,11 @@ class CoinbaseDataSource:
         Returns:
             List of recent trades
         """
+        if not self.session:
+            if not self.connect_sync():
+                return []
         try:
-            response = await self.session.get(
+            response = self.session.get(
                 f"/products/{self.product_id}/trades",
                 params={"limit": limit}
             )
@@ -212,8 +244,11 @@ class CoinbaseDataSource:
         Returns:
             List of candle data
         """
+        if not self.session:
+            if not self.connect_sync():
+                return []
         try:
-            response = await self.session.get(
+            response = self.session.get(
                 f"/products/{self.product_id}/candles",
                 params={"granularity": granularity}
             )
