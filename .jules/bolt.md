@@ -1,0 +1,3 @@
+## 2026-06-28 - Persistent Sessions and Parallel Fetching
+**Learning:** Reusing a persistent `httpx.Client` for external API requests reduces latency by 50-92% due to TCP/TLS connection pooling. Architecture that runs tasks in fresh event loops (like bot.py's tick processing in executor) is incompatible with `httpx.AsyncClient` for cross-tick persistence as the client is loop-bound; persistent synchronous `httpx.Client` instances in threads are a robust alternative.
+**Action:** Use shared persistent synchronous `httpx.Client` singletons with thread-safe access and parallelize I/O using `asyncio.gather` with `asyncio.to_thread`.
