@@ -121,7 +121,14 @@ class BaseSignalProcessor(ABC):
     def disable(self) -> None:
         """Disable this processor."""
         self._enabled = False
-    
+
+    def stop(self) -> None:
+        """
+        Stop the processor and perform any necessary cleanup.
+        Should be called when the strategy stops.
+        """
+        pass
+
     @property
     def is_enabled(self) -> bool:
         """Check if processor is enabled."""
