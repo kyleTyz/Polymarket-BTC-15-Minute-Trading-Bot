@@ -1290,15 +1290,39 @@ class IntegratedBTCStrategy(Strategy):
             logger.error(f"Failed to start Grafana: {e}")
 
     def on_stop(self):
-        logger.info("Integrated BTC strategy stopped")
+        logger.info("Integrated BTC strategy stopping...")
+
+        # Stop all signal processors to clean up resources (e.g., persistent HTTP clients)
+        processors = [
+            self.spike_detector,
+            self.sentiment_processor,
+            self.divergence_processor,
+            self.orderbook_processor,
+            self.tick_velocity_processor,
+            self.deribit_pcr_processor
+        ]
+        for processor in processors:
+            try:
+                processor.stop()
+            except Exception as e:
+                logger.warning(f"Error stopping processor {processor.name}: {e}")
+
         logger.info(f"Total paper trades recorded: {len(self.paper_trades)}")
+
         if self.grafana_exporter:
             import asyncio
             try:
-                loop = asyncio.new_event_loop()
-                loop.run_until_complete(self.grafana_exporter.stop())
-            except Exception:
-                pass
+                # Check if loop is already running
+                try:
+                    loop = asyncio.get_running_loop()
+                    loop.create_task(self.grafana_exporter.stop())
+                except RuntimeError:
+                    loop = asyncio.new_event_loop()
+                    loop.run_until_complete(self.grafana_exporter.stop())
+            except Exception as e:
+                logger.warning(f"Error stopping Grafana exporter: {e}")
+
+        logger.info("Integrated BTC strategy stopped")
 
 # ---------------------------------------------------------------------------
 # Runner
