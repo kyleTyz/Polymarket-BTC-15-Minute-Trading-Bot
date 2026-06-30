@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Optional, List, Dict, Any
 import httpx
 from loguru import logger
+import threading
 
 
 class CoinbaseDataSource:
@@ -35,7 +36,8 @@ class CoinbaseDataSource:
         """
         self.base_url = base_url
         self.product_id = product_id
-        self.session: Optional[httpx.AsyncClient] = None
+        self.session: Optional[httpx.Client] = None
+        self._lock = threading.Lock()
         
         # Cache
         self._last_price: Optional[Decimal] = None
@@ -43,49 +45,67 @@ class CoinbaseDataSource:
         
         logger.info(f"Initialized Coinbase data source for {product_id}")
     
-    async def connect(self) -> bool:
+    def connect_sync(self) -> bool:
         """
-        Connect to Coinbase API.
+        Connect to Coinbase API synchronously.
         
         Returns:
             True if connection successful
         """
-        try:
-            self.session = httpx.AsyncClient(
-                base_url=self.base_url,
-                timeout=30.0,
-                headers={
-                    "User-Agent": "PolymarketBot/1.0",
-                    "Accept": "application/json",
-                }
-            )
-            
-            # Test connection
-            response = await self.session.get(f"/products/{self.product_id}")
-            response.raise_for_status()
-            
-            logger.info("✓ Connected to Coinbase API")
-            return True
-            
-        except Exception as e:
-            logger.error(f"Failed to connect to Coinbase: {e}")
-            return False
+        with self._lock:
+            if self.session is not None:
+                return True
+            try:
+                self.session = httpx.Client(
+                    base_url=self.base_url,
+                    timeout=30.0,
+                    headers={
+                        "User-Agent": "PolymarketBot/1.0",
+                        "Accept": "application/json",
+                    }
+                )
+
+                # Test connection
+                response = self.session.get(f"/products/{self.product_id}")
+                response.raise_for_status()
+
+                logger.info("✓ Connected to Coinbase API (Sync)")
+                return True
+
+            except Exception as e:
+                logger.error(f"Failed to connect to Coinbase: {e}")
+                self.session = None
+                return False
+
+    async def connect(self) -> bool:
+        """Async wrapper for backward compatibility."""
+        return self.connect_sync()
     
+    def disconnect_sync(self) -> None:
+        """Close connection synchronously."""
+        with self._lock:
+            if self.session:
+                self.session.close()
+                self.session = None
+                logger.info("Disconnected from Coinbase API (Sync)")
+
     async def disconnect(self) -> None:
-        """Close connection."""
-        if self.session:
-            await self.session.aclose()
-            logger.info("Disconnected from Coinbase API")
+        """Async wrapper for backward compatibility."""
+        self.disconnect_sync()
     
-    async def get_current_price(self) -> Optional[Decimal]:
+    def get_current_price_sync(self) -> Optional[Decimal]:
         """
-        Get current BTC price.
+        Get current BTC price synchronously.
         
         Returns:
             Current price or None if error
         """
+        if not self.session:
+            if not self.connect_sync():
+                return None
+
         try:
-            response = await self.session.get(f"/products/{self.product_id}/ticker")
+            response = self.session.get(f"/products/{self.product_id}/ticker")
             response.raise_for_status()
             
             data = response.json()
@@ -100,10 +120,14 @@ class CoinbaseDataSource:
         except Exception as e:
             logger.error(f"Error fetching Coinbase price: {e}")
             return None
+
+    async def get_current_price(self) -> Optional[Decimal]:
+        """Async wrapper for backward compatibility."""
+        return self.get_current_price_sync()
     
-    async def get_order_book(self, level: int = 2) -> Optional[Dict[str, Any]]:
+    def get_order_book_sync(self, level: int = 2) -> Optional[Dict[str, Any]]:
         """
-        Get order book data.
+        Get order book data synchronously.
         
         Args:
             level: 1=best bid/ask, 2=top 50, 3=full book
@@ -111,8 +135,12 @@ class CoinbaseDataSource:
         Returns:
             Order book dict with bids and asks
         """
+        if not self.session:
+            if not self.connect_sync():
+                return None
+
         try:
-            response = await self.session.get(
+            response = self.session.get(
                 f"/products/{self.product_id}/book",
                 params={"level": level}
             )
@@ -135,16 +163,24 @@ class CoinbaseDataSource:
         except Exception as e:
             logger.error(f"Error fetching Coinbase order book: {e}")
             return None
+
+    async def get_order_book(self, level: int = 2) -> Optional[Dict[str, Any]]:
+        """Async wrapper for backward compatibility."""
+        return self.get_order_book_sync(level)
     
-    async def get_24h_stats(self) -> Optional[Dict[str, Any]]:
+    def get_24h_stats_sync(self) -> Optional[Dict[str, Any]]:
         """
-        Get 24-hour statistics.
+        Get 24-hour statistics synchronously.
         
         Returns:
             Dict with open, high, low, volume, etc.
         """
+        if not self.session:
+            if not self.connect_sync():
+                return None
+
         try:
-            response = await self.session.get(f"/products/{self.product_id}/stats")
+            response = self.session.get(f"/products/{self.product_id}/stats")
             response.raise_for_status()
             
             data = response.json()
@@ -161,10 +197,14 @@ class CoinbaseDataSource:
         except Exception as e:
             logger.error(f"Error fetching Coinbase 24h stats: {e}")
             return None
+
+    async def get_24h_stats(self) -> Optional[Dict[str, Any]]:
+        """Async wrapper for backward compatibility."""
+        return self.get_24h_stats_sync()
     
-    async def get_recent_trades(self, limit: int = 100) -> List[Dict[str, Any]]:
+    def get_recent_trades_sync(self, limit: int = 100) -> List[Dict[str, Any]]:
         """
-        Get recent trades.
+        Get recent trades synchronously.
         
         Args:
             limit: Maximum number of trades to return
@@ -172,8 +212,12 @@ class CoinbaseDataSource:
         Returns:
             List of recent trades
         """
+        if not self.session:
+            if not self.connect_sync():
+                return []
+
         try:
-            response = await self.session.get(
+            response = self.session.get(
                 f"/products/{self.product_id}/trades",
                 params={"limit": limit}
             )
@@ -196,14 +240,18 @@ class CoinbaseDataSource:
         except Exception as e:
             logger.error(f"Error fetching Coinbase trades: {e}")
             return []
+
+    async def get_recent_trades(self, limit: int = 100) -> List[Dict[str, Any]]:
+        """Async wrapper for backward compatibility."""
+        return self.get_recent_trades_sync(limit)
     
-    async def get_candles(
+    def get_candles_sync(
         self,
         granularity: int = 300,  # 5 minutes
         limit: int = 100
     ) -> List[Dict[str, Any]]:
         """
-        Get historical candles (OHLCV data).
+        Get historical candles (OHLCV data) synchronously.
         
         Args:
             granularity: Candle size in seconds (60, 300, 900, 3600, 21600, 86400)
@@ -212,8 +260,12 @@ class CoinbaseDataSource:
         Returns:
             List of candle data
         """
+        if not self.session:
+            if not self.connect_sync():
+                return []
+
         try:
-            response = await self.session.get(
+            response = self.session.get(
                 f"/products/{self.product_id}/candles",
                 params={"granularity": granularity}
             )
@@ -238,6 +290,14 @@ class CoinbaseDataSource:
         except Exception as e:
             logger.error(f"Error fetching Coinbase candles: {e}")
             return []
+
+    async def get_candles(
+        self,
+        granularity: int = 300,  # 5 minutes
+        limit: int = 100
+    ) -> List[Dict[str, Any]]:
+        """Async wrapper for backward compatibility."""
+        return self.get_candles_sync(granularity, limit)
     
     @property
     def last_price(self) -> Optional[Decimal]:
@@ -249,18 +309,22 @@ class CoinbaseDataSource:
         """Get time of last price update."""
         return self._last_update
     
-    async def health_check(self) -> bool:
+    def health_check_sync(self) -> bool:
         """
-        Check if data source is healthy.
+        Check if data source is healthy synchronously.
         
         Returns:
             True if healthy
         """
         try:
-            price = await self.get_current_price()
+            price = self.get_current_price_sync()
             return price is not None
         except:
             return False
+
+    async def health_check(self) -> bool:
+        """Async wrapper for backward compatibility."""
+        return self.health_check_sync()
 
 
 # Singleton instance for easy import
