@@ -59,6 +59,8 @@ class DeribitPCRProcessor(BaseSignalProcessor):
 
     Cached for 5 minutes — options data doesn't change tick-by-tick
     and we don't want to hammer Deribit's API every 15 minutes.
+
+    Optimized with persistent synchronous connection pooling.
     """
 
     def __init__(
@@ -79,6 +81,12 @@ class DeribitPCRProcessor(BaseSignalProcessor):
         self.cache_seconds = cache_seconds
         self.min_confidence = min_confidence
 
+        # Persistent synchronous client for connection pooling
+        self._client = httpx.Client(
+            timeout=8.0,
+            headers={"User-Agent": "PolymarketBot/1.0"}
+        )
+
         # Cache
         self._cached_result: Optional[Dict] = None
         self._cache_time: Optional[datetime] = None
@@ -90,9 +98,11 @@ class DeribitPCRProcessor(BaseSignalProcessor):
             f"max_dte={max_days_to_expiry}d"
         )
 
-    def _get_client(self) -> httpx.Client:
-        """Return a synchronous httpx client (safe inside NautilusTrader's event loop)."""
-        return httpx.Client(timeout=8.0)
+    def stop(self) -> None:
+        """Close persistent client."""
+        if self._client:
+            self._client.close()
+            logger.info("DeribitPCRProcessor: Closed persistent client")
 
     def _parse_dte(self, instrument_name: str) -> Optional[int]:
         """
@@ -112,15 +122,14 @@ class DeribitPCRProcessor(BaseSignalProcessor):
             return None
 
     def _fetch_pcr(self) -> Optional[Dict]:
-        """Fetch and compute PCR from Deribit synchronously."""
+        """Fetch and compute PCR from Deribit synchronously using pooled connection."""
         try:
-            with self._get_client() as client:
-                resp = client.get(
-                    DERIBIT_URL,
-                    params={"currency": "BTC", "kind": "option"},
-                )
-                resp.raise_for_status()
-                data = resp.json()
+            resp = self._client.get(
+                DERIBIT_URL,
+                params={"currency": "BTC", "kind": "option"},
+            )
+            resp.raise_for_status()
+            data = resp.json()
 
             summaries = data.get("result", [])
             if not summaries:
@@ -194,7 +203,7 @@ class DeribitPCRProcessor(BaseSignalProcessor):
         historical_prices: list,
         metadata: Dict[str, Any] = None,
     ) -> Optional[TradingSignal]:
-        """Synchronous wrapper — runs async fetch if cache is stale."""
+        """Synchronous process — uses persistent connection pooling."""
         if not self.is_enabled:
             return None
 
