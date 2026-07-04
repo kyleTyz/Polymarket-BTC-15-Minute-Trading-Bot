@@ -1,0 +1,3 @@
+## 2026-07-04 - Persistent Connection Pooling & Parallel Fetching
+**Learning:** Sequential HTTP requests with fresh connection establishment (TCP/TLS handshakes) create a significant latency bottleneck (~300ms) in tick-based trading strategies. Cross-tick session persistence with `httpx.AsyncClient` is incompatible with architectures where fresh event loops are created per task (e.g., NautilusTrader's executor-driven ticks).
+**Action:** Use persistent synchronous `httpx.Client` instances with a thread-safe singleton pattern for connection pooling across ticks/threads. Implement parallel data fetching using `asyncio.gather` and `asyncio.to_thread` to reduce I/O wait time to the slowest single request.
