@@ -84,6 +84,7 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
 
         # HTTP client created fresh per request (synchronous, safe in Nautilus event loop)
         self._cache: Optional[Dict] = None
+        self._shared_client: Optional[httpx.Client] = None
 
         logger.info(
             f"Initialized Order Book Imbalance Processor: "
@@ -94,18 +95,29 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
 
     def _get_client(self) -> httpx.Client:
         """Return a synchronous httpx client (safe inside NautilusTrader's event loop)."""
-        return httpx.Client(timeout=5.0)
+        import threading
+        if self._shared_client:
+            return self._shared_client
+
+        # Create a persistent client for this processor if no shared one provided
+        if not hasattr(self, '_local_client') or self._local_client is None:
+            self._local_client = httpx.Client(
+                timeout=5.0,
+                headers={"User-Agent": "PolymarketBot/1.0"}
+            )
+        return self._local_client
 
     def fetch_order_book(self, token_id: str) -> Optional[Dict]:
         """Fetch order book from Polymarket CLOB synchronously."""
         try:
-            with self._get_client() as client:
-                resp = client.get(
-                    f"{CLOB_BASE}/book",
-                    params={"token_id": token_id},
-                )
-                resp.raise_for_status()
-                return resp.json()
+            client = self._get_client()
+            # Shared client might be used across threads, but httpx.Client is thread-safe
+            resp = client.get(
+                f"{CLOB_BASE}/book",
+                params={"token_id": token_id},
+            )
+            resp.raise_for_status()
+            return resp.json()
         except Exception as e:
             logger.warning(f"OrderBook fetch failed for {token_id[:16]}…: {e}")
             return None
@@ -121,6 +133,12 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
             except (ValueError, TypeError):
                 continue
         return total
+
+    def stop(self) -> None:
+        """Close local client if owned."""
+        if hasattr(self, '_local_client') and self._local_client:
+            self._local_client.close()
+            self._local_client = None
 
     def _detect_wall(self, levels: List[Dict], total_volume: float) -> Optional[float]:
         """Return the size of the largest single order if it's a wall, else None."""
@@ -152,7 +170,11 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
             return None
 
         try:
-            book = self.fetch_order_book(token_id)
+            # Check for pre-fetched data in metadata first
+            book = metadata.get("orderbook_data")
+            if not book:
+                book = self.fetch_order_book(token_id)
+
             if not book:
                 return None
 
