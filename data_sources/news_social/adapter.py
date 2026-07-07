@@ -23,6 +23,8 @@ class NewsSocialDataSource:
     def __init__(self):
         """Initialize news/social data source."""
         self.session: Optional[httpx.AsyncClient] = None
+        self._sync_client: Optional[httpx.Client] = None
+        self._lock = None
         
         # API endpoints (free tier alternatives)
         self.news_api_url = "https://cryptopanic.com/api/v1/posts/"
@@ -36,12 +38,14 @@ class NewsSocialDataSource:
     
     async def connect(self) -> bool:
         """
-        Connect to APIs.
+        Connect to APIs (Async).
         
         Returns:
             True if connection successful
         """
         try:
+            if self.session:
+                return True
             self.session = httpx.AsyncClient(
                 timeout=30.0,
                 headers={"User-Agent": "PolymarketBot/1.0"}
@@ -51,47 +55,95 @@ class NewsSocialDataSource:
             response = await self.session.get(self.sentiment_api_url)
             response.raise_for_status()
             
-            logger.info("✓ Connected to News/Social APIs")
+            logger.info("✓ Connected to News/Social APIs (Async)")
             return True
             
         except Exception as e:
             logger.error(f"Failed to connect to News APIs: {e}")
+            return False
+
+    def connect_sync(self) -> bool:
+        """
+        Connect to APIs (Sync) with persistent session.
+        Useful for multi-threaded executor pooling.
+        """
+        try:
+            if self._sync_client:
+                return True
+
+            import threading
+            if self._lock is None:
+                self._lock = threading.Lock()
+
+            with self._lock:
+                if self._sync_client:
+                    return True
+                self._sync_client = httpx.Client(
+                    timeout=10.0,
+                    headers={"User-Agent": "PolymarketBot/1.0"}
+                )
+                logger.info("✓ Connected to News/Social APIs (Sync pooled)")
+            return True
+        except Exception as e:
+            logger.error(f"Failed to connect to News APIs (Sync): {e}")
             return False
     
     async def disconnect(self) -> None:
         """Close connections."""
         if self.session:
             await self.session.aclose()
-            logger.info("Disconnected from News/Social APIs")
+            self.session = None
+            logger.info("Disconnected from News/Social APIs (Async)")
+        self.disconnect_sync()
+
+    def disconnect_sync(self) -> None:
+        """Close synchronous connection."""
+        if self._sync_client:
+            self._sync_client.close()
+            self._sync_client = None
+            logger.info("Disconnected from News/Social APIs (Sync)")
     
     async def get_fear_greed_index(self) -> Optional[Dict[str, Any]]:
         """
-        Get Fear & Greed Index (0-100).
-        
-        Returns:
-            Dict with value, classification, and timestamp
+        Get Fear & Greed Index (0-100) - Async.
         """
         try:
             response = await self.session.get(self.sentiment_api_url)
             response.raise_for_status()
-            
-            data = response.json()
+            return self._parse_fg_response(response.json())
+        except Exception as e:
+            logger.error(f"Error fetching Fear & Greed Index: {e}")
+            return None
+
+    def get_fear_greed_index_sync(self) -> Optional[Dict[str, Any]]:
+        """
+        Get Fear & Greed Index (0-100) - Sync pooled.
+        """
+        if not self._sync_client:
+            self.connect_sync()
+        try:
+            response = self._sync_client.get(self.sentiment_api_url)
+            response.raise_for_status()
+            return self._parse_fg_response(response.json())
+        except Exception as e:
+            logger.error(f"Error fetching Fear & Greed Index (Sync): {e}")
+            return None
+
+    def _parse_fg_response(self, data: Dict) -> Optional[Dict[str, Any]]:
+        """Parse Fear & Greed API response."""
+        try:
             current = data["data"][0]
-            
             sentiment = {
                 "timestamp": datetime.fromtimestamp(int(current["timestamp"])),
                 "value": int(current["value"]),  # 0-100
                 "classification": current["value_classification"],  # "Extreme Fear", "Fear", etc.
                 "time_until_update": current.get("time_until_update"),
             }
-            
             self._last_sentiment = sentiment
-            
             logger.debug(f"Fear & Greed Index: {sentiment['value']} ({sentiment['classification']})")
             return sentiment
-            
         except Exception as e:
-            logger.error(f"Error fetching Fear & Greed Index: {e}")
+            logger.error(f"Error parsing Fear & Greed response: {e}")
             return None
     
     async def get_crypto_news(
