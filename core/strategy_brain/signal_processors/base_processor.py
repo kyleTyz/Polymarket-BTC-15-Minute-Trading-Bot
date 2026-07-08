@@ -2,6 +2,7 @@
 Base Signal Processor
 Abstract interface for all signal processors
 """
+import threading
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime
@@ -89,6 +90,7 @@ class BaseSignalProcessor(ABC):
         """
         self.name = name
         self._enabled = True
+        self._lock = threading.Lock()
         
         # Statistics
         self._signals_generated = 0
@@ -134,8 +136,13 @@ class BaseSignalProcessor(ABC):
     
     def _record_signal(self, signal: TradingSignal) -> None:
         """Record that a signal was generated."""
-        self._signals_generated += 1
-        self._last_signal = signal
+        with self._lock:
+            self._signals_generated += 1
+            self._last_signal = signal
+
+    def stop(self) -> None:
+        """Cleanup resources (default no-op)."""
+        pass
     
     def get_stats(self) -> Dict[str, Any]:
         """Get processor statistics."""

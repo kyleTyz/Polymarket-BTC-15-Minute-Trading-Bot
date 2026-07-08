@@ -36,6 +36,7 @@ class CoinbaseDataSource:
         self.base_url = base_url
         self.product_id = product_id
         self.session: Optional[httpx.AsyncClient] = None
+        self.sync_session: Optional[httpx.Client] = None
         
         # Cache
         self._last_price: Optional[Decimal] = None
@@ -43,6 +44,42 @@ class CoinbaseDataSource:
         
         logger.info(f"Initialized Coinbase data source for {product_id}")
     
+    def connect_sync(self) -> bool:
+        """
+        Connect to Coinbase API using synchronous client for connection pooling across threads.
+
+        Returns:
+            True if connection successful
+        """
+        try:
+            if self.sync_session:
+                return True
+
+            self.sync_session = httpx.Client(
+                base_url=self.base_url,
+                timeout=10.0,
+                headers={
+                    "User-Agent": "PolymarketBot/1.0",
+                    "Accept": "application/json",
+                }
+            )
+            # Test connection
+            response = self.sync_session.get(f"/products/{self.product_id}/ticker")
+            response.raise_for_status()
+            logger.info("✓ Connected to Coinbase API (Sync)")
+            return True
+        except Exception as e:
+            logger.error(f"Failed to connect to Coinbase (Sync): {e}")
+            self.sync_session = None
+            return False
+
+    def disconnect_sync(self) -> None:
+        """Close synchronous connection."""
+        if self.sync_session:
+            self.sync_session.close()
+            self.sync_session = None
+            logger.info("Disconnected from Coinbase API (Sync)")
+
     async def connect(self) -> bool:
         """
         Connect to Coinbase API.
@@ -77,6 +114,33 @@ class CoinbaseDataSource:
             await self.session.aclose()
             logger.info("Disconnected from Coinbase API")
     
+    def get_current_price_sync(self) -> Optional[Decimal]:
+        """
+        Get current BTC price synchronously (uses pooled connection).
+
+        Returns:
+            Current price or None if error
+        """
+        if not self.sync_session:
+            if not self.connect_sync():
+                return None
+
+        try:
+            response = self.sync_session.get(f"/products/{self.product_id}/ticker")
+            response.raise_for_status()
+
+            data = response.json()
+            price = Decimal(str(data["price"]))
+
+            self._last_price = price
+            self._last_update = datetime.now()
+
+            logger.debug(f"Coinbase BTC price (Sync): ${price:,.2f}")
+            return price
+        except Exception as e:
+            logger.error(f"Error fetching Coinbase price (Sync): {e}")
+            return None
+
     async def get_current_price(self) -> Optional[Decimal]:
         """
         Get current BTC price.
