@@ -82,30 +82,37 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
         self.min_confidence = min_confidence
         self.top_levels = top_levels
 
-        # HTTP client created fresh per request (synchronous, safe in Nautilus event loop)
+        # Persistent HTTP client for connection pooling
+        self._client = httpx.Client(
+            timeout=5.0,
+            headers={"User-Agent": "PolymarketBot/1.0"}
+        )
         self._cache: Optional[Dict] = None
 
         logger.info(
             f"Initialized Order Book Imbalance Processor: "
             f"imbalance_threshold={imbalance_threshold:.0%}, "
             f"wall_threshold={wall_threshold:.0%}, "
-            f"min_book_volume=${min_book_volume:.0f}"
+            f"min_book_volume=${min_book_volume:.0f} (Connection pooling enabled)"
         )
 
-    def _get_client(self) -> httpx.Client:
-        """Return a synchronous httpx client (safe inside NautilusTrader's event loop)."""
-        return httpx.Client(timeout=5.0)
+    def stop(self) -> None:
+        """Close the persistent HTTP client."""
+        try:
+            self._client.close()
+            logger.info(f"Processor {self.name} stopped and client closed.")
+        except Exception as e:
+            logger.warning(f"Error closing {self.name} client: {e}")
 
     def fetch_order_book(self, token_id: str) -> Optional[Dict]:
         """Fetch order book from Polymarket CLOB synchronously."""
         try:
-            with self._get_client() as client:
-                resp = client.get(
-                    f"{CLOB_BASE}/book",
-                    params={"token_id": token_id},
-                )
-                resp.raise_for_status()
-                return resp.json()
+            resp = self._client.get(
+                f"{CLOB_BASE}/book",
+                params={"token_id": token_id},
+            )
+            resp.raise_for_status()
+            return resp.json()
         except Exception as e:
             logger.warning(f"OrderBook fetch failed for {token_id[:16]}…: {e}")
             return None
