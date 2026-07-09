@@ -131,6 +131,14 @@ class BaseSignalProcessor(ABC):
     def signals_generated(self) -> int:
         """Get total signals generated."""
         return self._signals_generated
+
+    def stop(self) -> None:
+        """
+        Stop the processor and release resources.
+
+        Subclasses should override this if they maintain persistent connections.
+        """
+        pass
     
     def _record_signal(self, signal: TradingSignal) -> None:
         """Record that a signal was generated."""
