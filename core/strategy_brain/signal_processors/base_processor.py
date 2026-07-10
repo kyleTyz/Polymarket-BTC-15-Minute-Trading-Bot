@@ -122,6 +122,15 @@ class BaseSignalProcessor(ABC):
         """Disable this processor."""
         self._enabled = False
     
+    def stop(self) -> None:
+        """
+        Stop the processor and clean up resources.
+
+        Subclasses should override this if they need to close
+        connections or stop background tasks.
+        """
+        pass
+
     @property
     def is_enabled(self) -> bool:
         """Check if processor is enabled."""

@@ -82,8 +82,11 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
         self.min_confidence = min_confidence
         self.top_levels = top_levels
 
-        # HTTP client created fresh per request (synchronous, safe in Nautilus event loop)
-        self._cache: Optional[Dict] = None
+        # BOLT ⚡: Persistent client for connection pooling
+        self._client = httpx.Client(
+            timeout=5.0,
+            headers={"User-Agent": "PolymarketBot/1.0"}
+        )
 
         logger.info(
             f"Initialized Order Book Imbalance Processor: "
@@ -92,20 +95,21 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
             f"min_book_volume=${min_book_volume:.0f}"
         )
 
-    def _get_client(self) -> httpx.Client:
-        """Return a synchronous httpx client (safe inside NautilusTrader's event loop)."""
-        return httpx.Client(timeout=5.0)
+    def stop(self) -> None:
+        """Clean up persistent client."""
+        if self._client:
+            self._client.close()
+            logger.info(f"{self.name} persistent client closed.")
 
     def fetch_order_book(self, token_id: str) -> Optional[Dict]:
         """Fetch order book from Polymarket CLOB synchronously."""
         try:
-            with self._get_client() as client:
-                resp = client.get(
-                    f"{CLOB_BASE}/book",
-                    params={"token_id": token_id},
-                )
-                resp.raise_for_status()
-                return resp.json()
+            resp = self._client.get(
+                f"{CLOB_BASE}/book",
+                params={"token_id": token_id},
+            )
+            resp.raise_for_status()
+            return resp.json()
         except Exception as e:
             logger.warning(f"OrderBook fetch failed for {token_id[:16]}…: {e}")
             return None
