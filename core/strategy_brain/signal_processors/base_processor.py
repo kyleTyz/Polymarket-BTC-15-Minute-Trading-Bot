@@ -136,6 +136,10 @@ class BaseSignalProcessor(ABC):
         """Record that a signal was generated."""
         self._signals_generated += 1
         self._last_signal = signal
+
+    def stop(self) -> None:
+        """Perform any necessary cleanup (e.g., closing persistent connections)."""
+        pass
     
     def get_stats(self) -> Dict[str, Any]:
         """Get processor statistics."""

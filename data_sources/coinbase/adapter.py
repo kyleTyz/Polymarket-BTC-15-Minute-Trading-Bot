@@ -3,6 +3,7 @@ Coinbase Data Source Adapter
 Fetches BTC price data from Coinbase Pro API
 """
 import asyncio
+import threading
 from datetime import datetime
 from decimal import Decimal
 from typing import Optional, List, Dict, Any
@@ -36,6 +37,8 @@ class CoinbaseDataSource:
         self.base_url = base_url
         self.product_id = product_id
         self.session: Optional[httpx.AsyncClient] = None
+        self._sync_client: Optional[httpx.Client] = None
+        self._lock = threading.Lock()
         
         # Cache
         self._last_price: Optional[Decimal] = None
@@ -43,6 +46,59 @@ class CoinbaseDataSource:
         
         logger.info(f"Initialized Coinbase data source for {product_id}")
     
+    def connect_sync(self) -> bool:
+        """
+        Connect to Coinbase API using a persistent synchronous client.
+        Provides connection pooling across threads.
+        """
+        with self._lock:
+            if self._sync_client:
+                return True
+            try:
+                self._sync_client = httpx.Client(
+                    base_url=self.base_url,
+                    timeout=10.0,
+                    headers={
+                        "User-Agent": "PolymarketBot/1.0",
+                        "Accept": "application/json",
+                    }
+                )
+                # Test connection
+                resp = self._sync_client.get(f"/products/{self.product_id}")
+                resp.raise_for_status()
+                logger.info("✓ Connected to Coinbase API (Sync)")
+                return True
+            except Exception as e:
+                logger.error(f"Failed to connect to Coinbase (Sync): {e}")
+                self._sync_client = None
+                return False
+
+    def disconnect_sync(self) -> None:
+        """Close synchronous connection."""
+        with self._lock:
+            if self._sync_client:
+                self._sync_client.close()
+                self._sync_client = None
+                logger.info("Disconnected from Coinbase API (Sync)")
+
+    def get_current_price_sync(self) -> Optional[Decimal]:
+        """Get current BTC price synchronously using pooled client."""
+        if not self._sync_client:
+            if not self.connect_sync():
+                return None
+        try:
+            response = self._sync_client.get(f"/products/{self.product_id}/ticker")
+            response.raise_for_status()
+            data = response.json()
+            price = Decimal(str(data["price"]))
+            self._last_price = price
+            self._last_update = datetime.now()
+            logger.debug(f"Coinbase BTC price (Sync): ${price:,.2f}")
+            return price
+        except Exception as e:
+            logger.error(f"Error fetching Coinbase price (Sync): {e}")
+            return None
+
     async def connect(self) -> bool:
         """
         Connect to Coinbase API.

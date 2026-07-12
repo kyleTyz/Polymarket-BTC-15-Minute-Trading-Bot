@@ -35,6 +35,7 @@ SIGNAL LOGIC:
   volume indicates a large player taking a strong position.
 """
 import httpx
+import threading
 from decimal import Decimal
 from datetime import datetime
 from typing import Optional, Dict, Any, List
@@ -82,8 +83,9 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
         self.min_confidence = min_confidence
         self.top_levels = top_levels
 
-        # HTTP client created fresh per request (synchronous, safe in Nautilus event loop)
-        self._cache: Optional[Dict] = None
+        # Persistent client for connection pooling
+        self._sync_client: Optional[httpx.Client] = None
+        self._lock = threading.Lock()
 
         logger.info(
             f"Initialized Order Book Imbalance Processor: "
@@ -93,19 +95,33 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
         )
 
     def _get_client(self) -> httpx.Client:
-        """Return a synchronous httpx client (safe inside NautilusTrader's event loop)."""
-        return httpx.Client(timeout=5.0)
+        """Return a persistent synchronous httpx client."""
+        with self._lock:
+            if self._sync_client is None:
+                self._sync_client = httpx.Client(
+                    timeout=5.0,
+                    headers={"User-Agent": "PolymarketBot/1.0"}
+                )
+            return self._sync_client
+
+    def stop(self) -> None:
+        """Close persistent client."""
+        with self._lock:
+            if self._sync_client:
+                self._sync_client.close()
+                self._sync_client = None
+                logger.info("OrderBookImbalanceProcessor persistent client closed")
 
     def fetch_order_book(self, token_id: str) -> Optional[Dict]:
-        """Fetch order book from Polymarket CLOB synchronously."""
+        """Fetch order book from Polymarket CLOB synchronously using pooled client."""
         try:
-            with self._get_client() as client:
-                resp = client.get(
-                    f"{CLOB_BASE}/book",
-                    params={"token_id": token_id},
-                )
-                resp.raise_for_status()
-                return resp.json()
+            client = self._get_client()
+            resp = client.get(
+                f"{CLOB_BASE}/book",
+                params={"token_id": token_id},
+            )
+            resp.raise_for_status()
+            return resp.json()
         except Exception as e:
             logger.warning(f"OrderBook fetch failed for {token_id[:16]}…: {e}")
             return None
