@@ -53,6 +53,8 @@ from core.strategy_brain.signal_processors.base_processor import (
 DERIBIT_URL = "https://www.deribit.com/api/v2/public/get_book_summary_by_currency"
 
 
+import threading
+
 class DeribitPCRProcessor(BaseSignalProcessor):
     """
     Uses Deribit BTC options put/call ratio for contrarian signals.
@@ -60,6 +62,9 @@ class DeribitPCRProcessor(BaseSignalProcessor):
     Cached for 5 minutes — options data doesn't change tick-by-tick
     and we don't want to hammer Deribit's API every 15 minutes.
     """
+
+    _client_lock = threading.Lock()
+    _shared_client: Optional[httpx.Client] = None
 
     def __init__(
         self,
@@ -87,12 +92,27 @@ class DeribitPCRProcessor(BaseSignalProcessor):
             f"Initialized Deribit PCR Processor: "
             f"bullish_pcr>{bullish_pcr_threshold}, "
             f"bearish_pcr<{bearish_pcr_threshold}, "
-            f"max_dte={max_days_to_expiry}d"
+            f"max_dte={max_days_to_expiry}d (pooling enabled)"
         )
 
     def _get_client(self) -> httpx.Client:
         """Return a synchronous httpx client (safe inside NautilusTrader's event loop)."""
-        return httpx.Client(timeout=8.0)
+        if DeribitPCRProcessor._shared_client is None:
+            with DeribitPCRProcessor._client_lock:
+                if DeribitPCRProcessor._shared_client is None:
+                    DeribitPCRProcessor._shared_client = httpx.Client(
+                        timeout=8.0,
+                        limits=httpx.Limits(max_connections=10, max_keepalive_connections=5)
+                    )
+        return DeribitPCRProcessor._shared_client
+
+    def stop(self):
+        """Cleanup persistent client."""
+        with DeribitPCRProcessor._client_lock:
+            if DeribitPCRProcessor._shared_client:
+                DeribitPCRProcessor._shared_client.close()
+                DeribitPCRProcessor._shared_client = None
+                logger.info("Closed DeribitPCR shared connection pool")
 
     def _parse_dte(self, instrument_name: str) -> Optional[int]:
         """
@@ -114,13 +134,13 @@ class DeribitPCRProcessor(BaseSignalProcessor):
     def _fetch_pcr(self) -> Optional[Dict]:
         """Fetch and compute PCR from Deribit synchronously."""
         try:
-            with self._get_client() as client:
-                resp = client.get(
-                    DERIBIT_URL,
-                    params={"currency": "BTC", "kind": "option"},
-                )
-                resp.raise_for_status()
-                data = resp.json()
+            client = self._get_client()
+            resp = client.get(
+                DERIBIT_URL,
+                params={"currency": "BTC", "kind": "option"},
+            )
+            resp.raise_for_status()
+            data = resp.json()
 
             summaries = data.get("result", [])
             if not summaries:

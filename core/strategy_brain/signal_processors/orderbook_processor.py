@@ -55,6 +55,8 @@ from core.strategy_brain.signal_processors.base_processor import (
 CLOB_BASE = "https://clob.polymarket.com"
 
 
+import threading
+
 class OrderBookImbalanceProcessor(BaseSignalProcessor):
     """
     Detects order book imbalance on the Polymarket CLOB.
@@ -65,6 +67,9 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
     This is set once per market in _load_all_btc_instruments and stored
     on the strategy as self._yes_token_id.
     """
+
+    _client_lock = threading.Lock()
+    _shared_client: Optional[httpx.Client] = None
 
     def __init__(
         self,
@@ -89,23 +94,38 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
             f"Initialized Order Book Imbalance Processor: "
             f"imbalance_threshold={imbalance_threshold:.0%}, "
             f"wall_threshold={wall_threshold:.0%}, "
-            f"min_book_volume=${min_book_volume:.0f}"
+            f"min_book_volume=${min_book_volume:.0f} (pooling enabled)"
         )
 
     def _get_client(self) -> httpx.Client:
         """Return a synchronous httpx client (safe inside NautilusTrader's event loop)."""
-        return httpx.Client(timeout=5.0)
+        if OrderBookImbalanceProcessor._shared_client is None:
+            with OrderBookImbalanceProcessor._client_lock:
+                if OrderBookImbalanceProcessor._shared_client is None:
+                    OrderBookImbalanceProcessor._shared_client = httpx.Client(
+                        timeout=5.0,
+                        limits=httpx.Limits(max_connections=10, max_keepalive_connections=5)
+                    )
+        return OrderBookImbalanceProcessor._shared_client
+
+    def stop(self):
+        """Cleanup persistent client."""
+        with OrderBookImbalanceProcessor._client_lock:
+            if OrderBookImbalanceProcessor._shared_client:
+                OrderBookImbalanceProcessor._shared_client.close()
+                OrderBookImbalanceProcessor._shared_client = None
+                logger.info("Closed OrderBookImbalance shared connection pool")
 
     def fetch_order_book(self, token_id: str) -> Optional[Dict]:
         """Fetch order book from Polymarket CLOB synchronously."""
         try:
-            with self._get_client() as client:
-                resp = client.get(
-                    f"{CLOB_BASE}/book",
-                    params={"token_id": token_id},
-                )
-                resp.raise_for_status()
-                return resp.json()
+            client = self._get_client()
+            resp = client.get(
+                f"{CLOB_BASE}/book",
+                params={"token_id": token_id},
+            )
+            resp.raise_for_status()
+            return resp.json()
         except Exception as e:
             logger.warning(f"OrderBook fetch failed for {token_id[:16]}…: {e}")
             return None

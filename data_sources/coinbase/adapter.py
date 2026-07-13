@@ -8,6 +8,7 @@ from decimal import Decimal
 from typing import Optional, List, Dict, Any
 import httpx
 from loguru import logger
+import threading
 
 
 class CoinbaseDataSource:
@@ -21,6 +22,9 @@ class CoinbaseDataSource:
     - 24h statistics
     """
     
+    _instance_lock = threading.Lock()
+    _shared_client: Optional[httpx.Client] = None
+
     def __init__(
         self,
         base_url: str = "https://api.exchange.coinbase.com",
@@ -35,48 +39,63 @@ class CoinbaseDataSource:
         """
         self.base_url = base_url
         self.product_id = product_id
-        self.session: Optional[httpx.AsyncClient] = None
         
         # Cache
         self._last_price: Optional[Decimal] = None
         self._last_update: Optional[datetime] = None
         
-        logger.info(f"Initialized Coinbase data source for {product_id}")
-    
+        logger.info(f"Initialized Coinbase data source for {product_id} (using connection pooling)")
+
+    def _get_client(self) -> httpx.Client:
+        """Get or create a thread-safe shared synchronous client for connection pooling."""
+        if CoinbaseDataSource._shared_client is None:
+            with CoinbaseDataSource._instance_lock:
+                if CoinbaseDataSource._shared_client is None:
+                    CoinbaseDataSource._shared_client = httpx.Client(
+                        base_url=self.base_url,
+                        timeout=10.0,
+                        headers={
+                            "User-Agent": "PolymarketBot/1.0",
+                            "Accept": "application/json",
+                        },
+                        limits=httpx.Limits(max_connections=20, max_keepalive_connections=10)
+                    )
+        return CoinbaseDataSource._shared_client
+
     async def connect(self) -> bool:
         """
-        Connect to Coinbase API.
+        Connect to Coinbase API (ensures shared client exists).
         
         Returns:
             True if connection successful
         """
+        return self.connect_sync()
+
+    def connect_sync(self) -> bool:
+        """Synchronous version of connect."""
         try:
-            self.session = httpx.AsyncClient(
-                base_url=self.base_url,
-                timeout=30.0,
-                headers={
-                    "User-Agent": "PolymarketBot/1.0",
-                    "Accept": "application/json",
-                }
-            )
-            
-            # Test connection
-            response = await self.session.get(f"/products/{self.product_id}")
-            response.raise_for_status()
-            
-            logger.info("✓ Connected to Coinbase API")
+            client = self._get_client()
+            # Minimal ping to verify connection
+            resp = client.get(f"/products/{self.product_id}")
+            resp.raise_for_status()
+            logger.info("✓ Coinbase API connection pooled and verified")
             return True
-            
         except Exception as e:
-            logger.error(f"Failed to connect to Coinbase: {e}")
+            logger.error(f"Failed to verify Coinbase connection: {e}")
             return False
-    
+
     async def disconnect(self) -> None:
         """Close connection."""
-        if self.session:
-            await self.session.aclose()
-            logger.info("Disconnected from Coinbase API")
-    
+        self.disconnect_sync()
+
+    def disconnect_sync(self) -> None:
+        """Close the shared client."""
+        with CoinbaseDataSource._instance_lock:
+            if CoinbaseDataSource._shared_client:
+                CoinbaseDataSource._shared_client.close()
+                CoinbaseDataSource._shared_client = None
+                logger.info("Closed Coinbase shared connection pool")
+
     async def get_current_price(self) -> Optional[Decimal]:
         """
         Get current BTC price.
@@ -84,8 +103,13 @@ class CoinbaseDataSource:
         Returns:
             Current price or None if error
         """
+        return await asyncio.to_thread(self.get_current_price_sync)
+
+    def get_current_price_sync(self) -> Optional[Decimal]:
+        """Synchronous version of get_current_price using pooled connection."""
         try:
-            response = await self.session.get(f"/products/{self.product_id}/ticker")
+            client = self._get_client()
+            response = client.get(f"/products/{self.product_id}/ticker")
             response.raise_for_status()
             
             data = response.json()
@@ -111,8 +135,13 @@ class CoinbaseDataSource:
         Returns:
             Order book dict with bids and asks
         """
+        return await asyncio.to_thread(self.get_order_book_sync, level)
+
+    def get_order_book_sync(self, level: int = 2) -> Optional[Dict[str, Any]]:
+        """Synchronous version of get_order_book."""
         try:
-            response = await self.session.get(
+            client = self._get_client()
+            response = client.get(
                 f"/products/{self.product_id}/book",
                 params={"level": level}
             )
@@ -143,8 +172,13 @@ class CoinbaseDataSource:
         Returns:
             Dict with open, high, low, volume, etc.
         """
+        return await asyncio.to_thread(self.get_24h_stats_sync)
+
+    def get_24h_stats_sync(self) -> Optional[Dict[str, Any]]:
+        """Synchronous version of get_24h_stats."""
         try:
-            response = await self.session.get(f"/products/{self.product_id}/stats")
+            client = self._get_client()
+            response = client.get(f"/products/{self.product_id}/stats")
             response.raise_for_status()
             
             data = response.json()
@@ -172,8 +206,13 @@ class CoinbaseDataSource:
         Returns:
             List of recent trades
         """
+        return await asyncio.to_thread(self.get_recent_trades_sync, limit)
+
+    def get_recent_trades_sync(self, limit: int = 100) -> List[Dict[str, Any]]:
+        """Synchronous version of get_recent_trades."""
         try:
-            response = await self.session.get(
+            client = self._get_client()
+            response = client.get(
                 f"/products/{self.product_id}/trades",
                 params={"limit": limit}
             )
@@ -212,8 +251,17 @@ class CoinbaseDataSource:
         Returns:
             List of candle data
         """
+        return await asyncio.to_thread(self.get_candles_sync, granularity, limit)
+
+    def get_candles_sync(
+        self,
+        granularity: int = 300,  # 5 minutes
+        limit: int = 100
+    ) -> List[Dict[str, Any]]:
+        """Synchronous version of get_candles."""
         try:
-            response = await self.session.get(
+            client = self._get_client()
+            response = client.get(
                 f"/products/{self.product_id}/candles",
                 params={"granularity": granularity}
             )
