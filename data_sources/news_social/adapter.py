@@ -9,6 +9,8 @@ import httpx
 from loguru import logger
 
 
+import threading
+
 class NewsSocialDataSource:
     """
     News and social media data source.
@@ -20,10 +22,11 @@ class NewsSocialDataSource:
     - Trending topics
     """
     
+    _instance_lock = threading.Lock()
+    _shared_client: Optional[httpx.Client] = None
+
     def __init__(self):
         """Initialize news/social data source."""
-        self.session: Optional[httpx.AsyncClient] = None
-        
         # API endpoints (free tier alternatives)
         self.news_api_url = "https://cryptopanic.com/api/v1/posts/"
         self.sentiment_api_url = "https://api.alternative.me/fng/"  # Fear & Greed
@@ -32,38 +35,54 @@ class NewsSocialDataSource:
         self._last_sentiment: Optional[Dict[str, Any]] = None
         self._last_news: List[Dict[str, Any]] = []
         
-        logger.info("Initialized News/Social data source")
-    
+        logger.info("Initialized News/Social data source (using connection pooling)")
+
+    def _get_client(self) -> httpx.Client:
+        """Get or create a thread-safe shared synchronous client for connection pooling."""
+        if NewsSocialDataSource._shared_client is None:
+            with NewsSocialDataSource._instance_lock:
+                if NewsSocialDataSource._shared_client is None:
+                    NewsSocialDataSource._shared_client = httpx.Client(
+                        timeout=10.0,
+                        headers={"User-Agent": "PolymarketBot/1.0"},
+                        limits=httpx.Limits(max_connections=20, max_keepalive_connections=10)
+                    )
+        return NewsSocialDataSource._shared_client
+
     async def connect(self) -> bool:
         """
-        Connect to APIs.
+        Connect to APIs (ensures shared client exists).
         
         Returns:
             True if connection successful
         """
+        return self.connect_sync()
+
+    def connect_sync(self) -> bool:
+        """Synchronous version of connect."""
         try:
-            self.session = httpx.AsyncClient(
-                timeout=30.0,
-                headers={"User-Agent": "PolymarketBot/1.0"}
-            )
-            
+            client = self._get_client()
             # Test connection with Fear & Greed Index (no API key needed)
-            response = await self.session.get(self.sentiment_api_url)
+            response = client.get(self.sentiment_api_url)
             response.raise_for_status()
-            
-            logger.info("✓ Connected to News/Social APIs")
+            logger.info("✓ News/Social APIs connection pooled and verified")
             return True
-            
         except Exception as e:
-            logger.error(f"Failed to connect to News APIs: {e}")
+            logger.error(f"Failed to verify News APIs connection: {e}")
             return False
-    
+
     async def disconnect(self) -> None:
         """Close connections."""
-        if self.session:
-            await self.session.aclose()
-            logger.info("Disconnected from News/Social APIs")
-    
+        self.disconnect_sync()
+
+    def disconnect_sync(self) -> None:
+        """Close the shared client."""
+        with NewsSocialDataSource._instance_lock:
+            if NewsSocialDataSource._shared_client:
+                NewsSocialDataSource._shared_client.close()
+                NewsSocialDataSource._shared_client = None
+                logger.info("Closed News/Social shared connection pool")
+
     async def get_fear_greed_index(self) -> Optional[Dict[str, Any]]:
         """
         Get Fear & Greed Index (0-100).
@@ -71,8 +90,13 @@ class NewsSocialDataSource:
         Returns:
             Dict with value, classification, and timestamp
         """
+        return await asyncio.to_thread(self.get_fear_greed_index_sync)
+
+    def get_fear_greed_index_sync(self) -> Optional[Dict[str, Any]]:
+        """Synchronous version of get_fear_greed_index using pooled connection."""
         try:
-            response = await self.session.get(self.sentiment_api_url)
+            client = self._get_client()
+            response = client.get(self.sentiment_api_url)
             response.raise_for_status()
             
             data = response.json()
@@ -113,9 +137,17 @@ class NewsSocialDataSource:
         Returns:
             List of news articles
         """
+        return await asyncio.to_thread(self.get_crypto_news_sync, filter_, currencies, limit)
+
+    def get_crypto_news_sync(
+        self,
+        filter_: str = "hot",
+        currencies: str = "BTC",
+        limit: int = 20
+    ) -> List[Dict[str, Any]]:
+        """Synchronous version of get_crypto_news."""
         try:
-            # Note: CryptoPanic free tier requires API key
-            # This is a placeholder - you'll need to sign up at cryptopanic.com
+            client = self._get_client()
             params = {
                 "auth_token": "YOUR_CRYPTOPANIC_API_KEY",  # Get from cryptopanic.com
                 "filter": filter_,
@@ -123,7 +155,7 @@ class NewsSocialDataSource:
                 "public": "true",
             }
             
-            response = await self.session.get(self.news_api_url, params=params)
+            response = client.get(self.news_api_url, params=params)
             
             # If no API key, return cached or empty
             if response.status_code == 401:
