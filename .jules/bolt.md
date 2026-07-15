@@ -1,0 +1,4 @@
+## 2026-07-15 - Parallel Metadata Fetching and Connection Pooling
+**Learning:** In this bot's architecture, tick processing logic (including signal processing and trading decisions) is offloaded to a separate threaded executor which creates a fresh asyncio event loop for each task. This makes `httpx.AsyncClient` unsuitable for cross-tick connection pooling because async clients are bound to the event loop that created them. Using persistent synchronous `httpx.Client` instances with thread-safe locking in singleton adapters allows for efficient connection pooling across different threads and ticks.
+
+**Action:** Prefer persistent synchronous `httpx.Client` instances for data source adapters and signal processors when the execution model involves transient event loops. Use `asyncio.to_thread` combined with `asyncio.gather` to parallelize these synchronous network calls without blocking the bot's main execution flow, significantly reducing trade decision latency.
