@@ -34,6 +34,7 @@ SIGNAL LOGIC:
   We also check WALL detection: a single order > 20% of total book
   volume indicates a large player taking a strong position.
 """
+
 import httpx
 from decimal import Decimal
 from datetime import datetime
@@ -42,7 +43,8 @@ from loguru import logger
 
 import os
 import sys
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '../..')))
+
+sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../..")))
 
 from core.strategy_brain.signal_processors.base_processor import (
     BaseSignalProcessor,
@@ -68,11 +70,11 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
 
     def __init__(
         self,
-        imbalance_threshold: float = 0.30,   # 30% skew to signal
-        wall_threshold: float = 0.20,         # single order > 20% of book = wall
-        min_book_volume: float = 50.0,        # ignore books with < $50 total (illiquid)
+        imbalance_threshold: float = 0.30,  # 30% skew to signal
+        wall_threshold: float = 0.20,  # single order > 20% of book = wall
+        min_book_volume: float = 50.0,  # ignore books with < $50 total (illiquid)
         min_confidence: float = 0.55,
-        top_levels: int = 10,                 # how many price levels to consider
+        top_levels: int = 10,  # how many price levels to consider
     ):
         super().__init__("OrderBookImbalance")
 
@@ -84,6 +86,7 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
 
         # HTTP client created fresh per request (synchronous, safe in Nautilus event loop)
         self._cache: Optional[Dict] = None
+        self._client: Optional[httpx.Client] = None
 
         logger.info(
             f"Initialized Order Book Imbalance Processor: "
@@ -94,18 +97,27 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
 
     def _get_client(self) -> httpx.Client:
         """Return a synchronous httpx client (safe inside NautilusTrader's event loop)."""
-        return httpx.Client(timeout=5.0)
+        if self._client is None:
+            self._client = httpx.Client(timeout=5.0)
+        return self._client
+
+    def stop(self):
+        """Close the persistent httpx client."""
+        if self._client:
+            self._client.close()
+            self._client = None
+            logger.info(f"Closed persistent client for {self.name}")
 
     def fetch_order_book(self, token_id: str) -> Optional[Dict]:
         """Fetch order book from Polymarket CLOB synchronously."""
         try:
-            with self._get_client() as client:
-                resp = client.get(
-                    f"{CLOB_BASE}/book",
-                    params={"token_id": token_id},
-                )
-                resp.raise_for_status()
-                return resp.json()
+            client = self._get_client()
+            resp = client.get(
+                f"{CLOB_BASE}/book",
+                params={"token_id": token_id},
+            )
+            resp.raise_for_status()
+            return resp.json()
         except Exception as e:
             logger.warning(f"OrderBook fetch failed for {token_id[:16]}…: {e}")
             return None
@@ -113,11 +125,11 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
     def _parse_levels(self, levels: List[Dict]) -> float:
         """Sum total volume across price levels (returns USD volume)."""
         total = 0.0
-        for level in levels[:self.top_levels]:
+        for level in levels[: self.top_levels]:
             try:
                 price = float(level.get("price", 0))
                 size = float(level.get("size", 0))
-                total += price * size   # USD value at each level
+                total += price * size  # USD value at each level
             except (ValueError, TypeError):
                 continue
         return total
@@ -126,7 +138,7 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
         """Return the size of the largest single order if it's a wall, else None."""
         if total_volume <= 0:
             return None
-        for level in levels[:self.top_levels]:
+        for level in levels[: self.top_levels]:
             try:
                 price = float(level.get("price", 0))
                 size = float(level.get("size", 0))
@@ -180,10 +192,14 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
             ask_wall = self._detect_wall(asks, total_volume)
 
             if abs(imbalance) < self.imbalance_threshold:
-                logger.debug(f"OrderBook balanced (imbalance={imbalance:+.3f}) — no signal")
+                logger.debug(
+                    f"OrderBook balanced (imbalance={imbalance:+.3f}) — no signal"
+                )
                 return None
 
-            direction = SignalDirection.BULLISH if imbalance > 0 else SignalDirection.BEARISH
+            direction = (
+                SignalDirection.BULLISH if imbalance > 0 else SignalDirection.BEARISH
+            )
             abs_imb = abs(imbalance)
 
             if abs_imb >= 0.70:
@@ -222,7 +238,7 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
                     "imbalance": round(imbalance, 4),
                     "bid_wall_usd": round(bid_wall, 2) if bid_wall else None,
                     "ask_wall_usd": round(ask_wall, 2) if ask_wall else None,
-                }
+                },
             )
 
             self._record_signal(signal)
