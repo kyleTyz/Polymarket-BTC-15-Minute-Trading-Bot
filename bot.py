@@ -638,7 +638,7 @@ class IntegratedBTCStrategy(Strategy):
             try:
                 bid_decimal = bid.as_decimal()
                 ask_decimal = ask.as_decimal()
-            except:
+            except Exception:
                 return
 
             # Always store price history
@@ -776,14 +776,7 @@ class IntegratedBTCStrategy(Strategy):
             
     async def _fetch_market_context(self, current_price: Decimal) -> dict:
         """
-        Fetch REAL external data to populate signal processor metadata.
-
-        Returns a dict with:
-          - sentiment_score (float 0-100): live Fear & Greed index, or None
-          - spot_price (float): live BTC-USD from Coinbase, or None
-          - deviation (float): polymarket price vs SMA-20 (always computed)
-          - momentum (float): 5-period rate of change (always computed)
-          - volatility (float): price std-dev over last 20 ticks (always computed)
+        Fetch REAL external data to populate signal processor metadata in PARALLEL.
         """
         current_price_float = float(current_price)
 
@@ -802,49 +795,86 @@ class IntegratedBTCStrategy(Strategy):
             "deviation": deviation,
             "momentum": momentum,
             "volatility": volatility,
-            # Tick buffer for TickVelocityProcessor
             "tick_buffer": list(self._tick_buffer),
-            # YES token id for OrderBookImbalanceProcessor
             "yes_token_id": self._yes_token_id,
         }
 
-        # --- Real sentiment: Fear & Greed Index via NewsSocialDataSource ---
-        try:
-            from data_sources.news_social.adapter import NewsSocialDataSource
-            news_source = NewsSocialDataSource()
-            await news_source.connect()
-            fg = await news_source.get_fear_greed_index()
-            await news_source.disconnect()
-            if fg and "value" in fg:
-                metadata["sentiment_score"] = float(fg["value"])
-                metadata["sentiment_classification"] = fg.get("classification", "")
-                logger.info(
-                    f"Fear & Greed: {metadata['sentiment_score']:.0f} "
-                    f"({metadata['sentiment_classification']})"
-                )
-            else:
-                logger.warning("Fear & Greed fetch returned no data — sentiment processor skipped")
-        except Exception as e:
-            logger.warning(f"Could not fetch Fear & Greed index: {e} — sentiment processor skipped")
+        # --- PARALLEL FETCH using connection pooling ---
+        from data_sources.coinbase.adapter import get_coinbase_source
+        from data_sources.news_social.adapter import get_news_social_source
 
-        # --- Real spot price: Coinbase BTC-USD REST API ---
-        try:
-            from data_sources.coinbase.adapter import CoinbaseDataSource
-            coinbase = CoinbaseDataSource()
-            await coinbase.connect()
-            spot = await coinbase.get_current_price()
-            await coinbase.disconnect()
-            if spot:
-                metadata["spot_price"] = float(spot)
-                logger.info(f"Coinbase spot price: ${float(spot):,.2f}")
-            else:
-                logger.warning("Coinbase price fetch returned None — divergence processor skipped")
-        except Exception as e:
-            logger.warning(f"Could not fetch Coinbase spot price: {e} — divergence processor skipped")
+        cb = get_coinbase_source()
+        ns = get_news_social_source()
+
+        # We also parallelize the network-bound signal pre-fetching
+        async def fetch_fg():
+            try:
+                # Use to_thread for synchronous pooled connections
+                fg = await asyncio.to_thread(ns.get_fear_greed_index_sync)
+                if fg and "value" in fg:
+                    return fg
+            except Exception as e:
+                logger.warning(f"F&G fetch failed: {e}")
+            return None
+
+        async def fetch_spot():
+            try:
+                return await asyncio.to_thread(cb.get_current_price_sync)
+            except Exception as e:
+                logger.warning(f"Spot fetch failed: {e}")
+            return None
+
+        async def fetch_orderbook():
+            if not self._yes_token_id:
+                return None
+            try:
+                return await asyncio.to_thread(self.orderbook_processor.fetch_order_book, self._yes_token_id)
+            except Exception as e:
+                logger.warning(f"OB fetch failed: {e}")
+            return None
+
+        async def fetch_pcr():
+            try:
+                # Deribit PCR has its own caching, but we pre-warm it here
+                return await asyncio.to_thread(self.deribit_pcr_processor._fetch_pcr)
+            except Exception as e:
+                logger.warning(f"PCR fetch failed: {e}")
+            return None
+
+        results = await asyncio.gather(
+            fetch_fg(),
+            fetch_spot(),
+            fetch_orderbook(),
+            fetch_pcr(),
+            return_exceptions=True
+        )
+
+        def safe_get(idx):
+            res = results[idx]
+            return res if not isinstance(res, Exception) else None
+
+        fg_res = safe_get(0)
+        spot_res = safe_get(1)
+        ob_res = safe_get(2)
+        pcr_res = safe_get(3)
+
+        if fg_res:
+            metadata["sentiment_score"] = float(fg_res["value"])
+            metadata["sentiment_classification"] = fg_res.get("classification", "")
+            logger.info(f"Fear & Greed: {metadata['sentiment_score']:.0f} ({metadata['sentiment_classification']})")
+
+        if spot_res:
+            metadata["spot_price"] = float(spot_res)
+            logger.info(f"Coinbase spot: ${metadata['spot_price']:.2f}")
+
+        if ob_res:
+            metadata["orderbook_data"] = ob_res
+
+        if pcr_res:
+            metadata["pcr_data"] = pcr_res
 
         logger.info(
-            f"Market context — deviation={deviation:.2%}, "
-            f"momentum={momentum:.2%}, volatility={volatility:.4f}, "
+            f"Market context — deviation={deviation:.2%}, momentum={momentum:.2%}, volatility={volatility:.4f}, "
             f"sentiment={'%.0f' % metadata['sentiment_score'] if 'sentiment_score' in metadata else 'N/A'}, "
             f"spot=${'%.2f' % metadata['spot_price'] if 'spot_price' in metadata else 'N/A'}"
         )
@@ -1147,7 +1177,14 @@ class IntegratedBTCStrategy(Strategy):
     # ------------------------------------------------------------------
 
     def _process_signals(self, current_price, metadata=None):
-        signals = []
+        """
+        Signal processing logic.
+        Network-bound data (OrderBook, PCR, Coinbase price, Fear & Greed)
+        is already pre-fetched in _fetch_market_context and provided via metadata.
+
+        The signal processors are now primarily CPU-bound, so they are executed
+        sequentially to avoid threading overhead and GIL contention.
+        """
         if metadata is None:
             metadata = {}
 
@@ -1158,57 +1195,50 @@ class IntegratedBTCStrategy(Strategy):
             else:
                 processed_metadata[key] = value
 
+        signals = []
+
+        # 1. Spike Detector
         spike_signal = self.spike_detector.process(
-            current_price=current_price,
-            historical_prices=self.price_history,
-            metadata=processed_metadata,
+            current_price, self.price_history, processed_metadata
         )
         if spike_signal:
             signals.append(spike_signal)
 
+        # 2. Sentiment Processor
         if 'sentiment_score' in processed_metadata:
             sentiment_signal = self.sentiment_processor.process(
-                current_price=current_price,
-                historical_prices=self.price_history,
-                metadata=processed_metadata,
+                current_price, self.price_history, processed_metadata
             )
             if sentiment_signal:
                 signals.append(sentiment_signal)
 
+        # 3. Divergence Processor
         if 'spot_price' in processed_metadata:
             divergence_signal = self.divergence_processor.process(
-                current_price=current_price,
-                historical_prices=self.price_history,
-                metadata=processed_metadata,
+                current_price, self.price_history, processed_metadata
             )
             if divergence_signal:
                 signals.append(divergence_signal)
 
-        # --- Order Book Imbalance (real-time Polymarket CLOB depth) ---
+        # 4. Order Book Imbalance (uses pre-fetched 'orderbook_data' from metadata)
         if processed_metadata.get('yes_token_id'):
             ob_signal = self.orderbook_processor.process(
-                current_price=current_price,
-                historical_prices=self.price_history,
-                metadata=processed_metadata,
+                current_price, self.price_history, processed_metadata
             )
             if ob_signal:
                 signals.append(ob_signal)
 
-        # --- Tick Velocity (last 60s of Polymarket probability movement) ---
+        # 5. Tick Velocity
         if processed_metadata.get('tick_buffer'):
             tv_signal = self.tick_velocity_processor.process(
-                current_price=current_price,
-                historical_prices=self.price_history,
-                metadata=processed_metadata,
+                current_price, self.price_history, processed_metadata
             )
             if tv_signal:
                 signals.append(tv_signal)
 
-        # --- Deribit Put/Call Ratio (institutional options sentiment) ---
+        # 6. Deribit PCR (uses pre-fetched 'pcr_data' from metadata)
         pcr_signal = self.deribit_pcr_processor.process(
-            current_price=current_price,
-            historical_prices=self.price_history,
-            metadata=processed_metadata,
+            current_price, self.price_history, processed_metadata
         )
         if pcr_signal:
             signals.append(pcr_signal)
@@ -1290,13 +1320,31 @@ class IntegratedBTCStrategy(Strategy):
             logger.error(f"Failed to start Grafana: {e}")
 
     def on_stop(self):
-        logger.info("Integrated BTC strategy stopped")
+        logger.info("Integrated BTC strategy stopping...")
+
+        # Cleanup connection pooling
+        from data_sources.coinbase.adapter import get_coinbase_source
+        from data_sources.news_social.adapter import get_news_social_source
+        try:
+            get_coinbase_source().disconnect_sync()
+            get_news_social_source().disconnect_sync()
+            logger.info("✓ Connection pooling cleaned up")
+        except Exception as e:
+            logger.warning(f"Failed to cleanup connections: {e}")
+
         logger.info(f"Total paper trades recorded: {len(self.paper_trades)}")
         if self.grafana_exporter:
             import asyncio
             try:
+                loop = asyncio.get_running_loop()
+                if loop.is_running():
+                    loop.create_task(self.grafana_exporter.stop())
+                else:
+                    loop.run_until_complete(self.grafana_exporter.stop())
+            except RuntimeError:
                 loop = asyncio.new_event_loop()
                 loop.run_until_complete(self.grafana_exporter.stop())
+                loop.close()
             except Exception:
                 pass
 
