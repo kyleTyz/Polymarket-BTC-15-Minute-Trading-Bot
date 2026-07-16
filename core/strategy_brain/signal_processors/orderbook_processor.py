@@ -143,16 +143,24 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
         historical_prices: list,
         metadata: Dict[str, Any] = None,
     ) -> Optional[TradingSignal]:
-        """Fetch order book synchronously and generate signal."""
+        """Process order book data (uses pre-fetched data if available)."""
         if not self.is_enabled or not metadata:
             return None
 
-        token_id = metadata.get("yes_token_id")
-        if not token_id:
-            return None
+        # Check for pre-fetched data in metadata
+        book = metadata.get("orderbook_data")
+
+        if not book:
+            token_id = metadata.get("yes_token_id")
+            if not token_id:
+                return None
+            try:
+                book = self.fetch_order_book(token_id)
+            except Exception as e:
+                logger.warning(f"OrderBook fetch failed: {e}")
+                return None
 
         try:
-            book = self.fetch_order_book(token_id)
             if not book:
                 return None
 

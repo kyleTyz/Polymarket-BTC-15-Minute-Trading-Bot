@@ -35,7 +35,7 @@ API USED (completely free, no auth required):
 import httpx
 from decimal import Decimal
 from datetime import datetime, timezone
-from typing import Optional, Dict, Any, List, Tuple
+from typing import Optional, Dict, Any
 from loguru import logger
 
 import os
@@ -194,36 +194,45 @@ class DeribitPCRProcessor(BaseSignalProcessor):
         historical_prices: list,
         metadata: Dict[str, Any] = None,
     ) -> Optional[TradingSignal]:
-        """Synchronous wrapper — runs async fetch if cache is stale."""
+        """Process Deribit PCR data (uses pre-fetched data if available)."""
         if not self.is_enabled:
             return None
 
-        # Check cache
-        now = datetime.now(timezone.utc)
-        cache_valid = (
-            self._cached_result is not None and
-            self._cache_time is not None and
-            (now - self._cache_time).total_seconds() < self.cache_seconds
-        )
+        pcr_data = None
+        if metadata and "pcr_data" in metadata:
+            pcr_data = metadata["pcr_data"]
 
-        if cache_valid:
-            pcr_data = self._cached_result
-            logger.debug(
-                f"DeribitPCR: using cached data "
-                f"(PCR={pcr_data['short_pcr']:.3f})"
+        if not pcr_data:
+            # Check cache
+            now = datetime.now(timezone.utc)
+            cache_valid = (
+                self._cached_result is not None and
+                self._cache_time is not None and
+                (now - self._cache_time).total_seconds() < self.cache_seconds
             )
+
+            if cache_valid:
+                pcr_data = self._cached_result
+                logger.debug(
+                    f"DeribitPCR: using cached data "
+                    f"(PCR={pcr_data['short_pcr']:.3f})"
+                )
+            else:
+                try:
+                    pcr_data = self._fetch_pcr()
+                except Exception as e:
+                    logger.warning(f"DeribitPCR fetch failed: {e}")
+                    return None
+
+                if pcr_data is None:
+                    return None
+
+                self._cached_result = pcr_data
+                self._cache_time = now
         else:
-            try:
-                pcr_data = self._fetch_pcr()
-            except Exception as e:
-                logger.warning(f"DeribitPCR fetch failed: {e}")
-                return None
-
-            if pcr_data is None:
-                return None
-
+            # Update cache with pre-fetched data
             self._cached_result = pcr_data
-            self._cache_time = now
+            self._cache_time = datetime.now(timezone.utc)
 
         return self._generate_signal(current_price, pcr_data)
 
