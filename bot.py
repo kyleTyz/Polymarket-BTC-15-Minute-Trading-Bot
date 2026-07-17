@@ -752,16 +752,6 @@ class IntegratedBTCStrategy(Strategy):
     # ------------------------------------------------------------------
 
     def _make_trading_decision_sync(self, current_price):
-        from decimal import Decimal
-        price_decimal = Decimal(str(current_price))
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            loop.run_until_complete(self._make_trading_decision(price_decimal))
-        finally:
-            loop.close()
-    
-    def _make_trading_decision_sync(self, current_price):
         """Synchronous wrapper for trading decision (called from executor)."""
         # Convert float back to Decimal for processing
         from decimal import Decimal
@@ -810,11 +800,11 @@ class IntegratedBTCStrategy(Strategy):
 
         # --- Real sentiment: Fear & Greed Index via NewsSocialDataSource ---
         try:
-            from data_sources.news_social.adapter import NewsSocialDataSource
-            news_source = NewsSocialDataSource()
-            await news_source.connect()
+            from data_sources.news_social.adapter import get_news_social_source
+            news_source = get_news_social_source()
+            if news_source.session is None:
+                await news_source.connect()
             fg = await news_source.get_fear_greed_index()
-            await news_source.disconnect()
             if fg and "value" in fg:
                 metadata["sentiment_score"] = float(fg["value"])
                 metadata["sentiment_classification"] = fg.get("classification", "")
@@ -829,11 +819,11 @@ class IntegratedBTCStrategy(Strategy):
 
         # --- Real spot price: Coinbase BTC-USD REST API ---
         try:
-            from data_sources.coinbase.adapter import CoinbaseDataSource
-            coinbase = CoinbaseDataSource()
-            await coinbase.connect()
+            from data_sources.coinbase.adapter import get_coinbase_source
+            coinbase = get_coinbase_source()
+            if coinbase.session is None:
+                await coinbase.connect()
             spot = await coinbase.get_current_price()
-            await coinbase.disconnect()
             if spot:
                 metadata["spot_price"] = float(spot)
                 logger.info(f"Coinbase spot price: ${float(spot):,.2f}")
@@ -1292,6 +1282,44 @@ class IntegratedBTCStrategy(Strategy):
     def on_stop(self):
         logger.info("Integrated BTC strategy stopped")
         logger.info(f"Total paper trades recorded: {len(self.paper_trades)}")
+
+        # Stop signal processors (clean up persistent clients)
+        for name in ['orderbook_processor', 'deribit_pcr_processor']:
+            processor = getattr(self, name, None)
+            if processor and hasattr(processor, 'stop'):
+                try:
+                    processor.stop()
+                except Exception as e:
+                    logger.warning(f"Error stopping processor {name}: {e}")
+
+        # Clean up persistent data sources
+        try:
+            from data_sources.coinbase.adapter import get_coinbase_source
+            from data_sources.news_social.adapter import get_news_social_source
+            import asyncio
+
+            async def cleanup():
+                cb = get_coinbase_source()
+                if cb.session:
+                    await cb.disconnect()
+                ns = get_news_social_source()
+                if ns.session:
+                    await ns.disconnect()
+
+            # Use safe defensive shutdown
+            try:
+                loop = asyncio.get_event_loop()
+                if loop.is_running():
+                    loop.create_task(cleanup())
+                else:
+                    loop.run_until_complete(cleanup())
+            except RuntimeError:
+                loop = asyncio.new_event_loop()
+                loop.run_until_complete(cleanup())
+                loop.close()
+        except Exception as e:
+            logger.warning(f"Error disconnecting data sources on stop: {e}")
+
         if self.grafana_exporter:
             import asyncio
             try:

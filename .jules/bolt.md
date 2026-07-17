@@ -1,0 +1,3 @@
+## 2026-07-17 - [Connection Pooling in Processors and Data Sources]
+**Learning:** Recreating HTTP clients (like `httpx.Client` or `httpx.AsyncClient`) inside polling/periodic signal processors or data sources on every tick/decision is extremely expensive, introducing massive latency overhead (from DNS resolution, TCP handshake, and TLS negotiation) and doubling API requests due to connection health-checks. Reusing persistent synchronous/asynchronous clients dramatically reduces latency and API overhead.
+**Action:** Always favor persistent connection pooling/singletons for polling adapters, and implement standard lifecycle cleanup methods (like `stop()`) to close the connection pool when the strategy or bot stops.
