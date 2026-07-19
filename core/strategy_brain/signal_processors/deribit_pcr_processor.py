@@ -35,7 +35,7 @@ API USED (completely free, no auth required):
 import httpx
 from decimal import Decimal
 from datetime import datetime, timezone
-from typing import Optional, Dict, Any, List, Tuple
+from typing import Optional, Dict, Any
 from loguru import logger
 
 import os
@@ -79,20 +79,39 @@ class DeribitPCRProcessor(BaseSignalProcessor):
         self.cache_seconds = cache_seconds
         self.min_confidence = min_confidence
 
+        # Persistent HTTP client with connection pooling
+        self._client: Optional[httpx.Client] = None
         # Cache
         self._cached_result: Optional[Dict] = None
         self._cache_time: Optional[datetime] = None
 
         logger.info(
-            f"Initialized Deribit PCR Processor: "
+            f"Initialized Deribit PCR Processor (OPTIMIZED): "
             f"bullish_pcr>{bullish_pcr_threshold}, "
             f"bearish_pcr<{bearish_pcr_threshold}, "
             f"max_dte={max_days_to_expiry}d"
         )
 
     def _get_client(self) -> httpx.Client:
-        """Return a synchronous httpx client (safe inside NautilusTrader's event loop)."""
-        return httpx.Client(timeout=8.0)
+        """Return a persistent synchronous httpx client with connection pooling."""
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.Client(
+                timeout=8.0,
+                limits=httpx.Limits(max_connections=10, max_keepalive_connections=5),
+                headers={"User-Agent": "PolymarketBot/1.0"}
+            )
+        return self._client
+
+    def stop(self) -> None:
+        """Clean up the persistent HTTP client."""
+        if self._client is not None:
+            try:
+                self._client.close()
+                logger.info("Closed persistent connection pool for DeribitPCRProcessor")
+            except Exception as e:
+                logger.warning(f"Error closing DeribitPCRProcessor client: {e}")
+            finally:
+                self._client = None
 
     def _parse_dte(self, instrument_name: str) -> Optional[int]:
         """
@@ -112,15 +131,15 @@ class DeribitPCRProcessor(BaseSignalProcessor):
             return None
 
     def _fetch_pcr(self) -> Optional[Dict]:
-        """Fetch and compute PCR from Deribit synchronously."""
+        """Fetch and compute PCR from Deribit synchronously using connection pool."""
         try:
-            with self._get_client() as client:
-                resp = client.get(
-                    DERIBIT_URL,
-                    params={"currency": "BTC", "kind": "option"},
-                )
-                resp.raise_for_status()
-                data = resp.json()
+            client = self._get_client()
+            resp = client.get(
+                DERIBIT_URL,
+                params={"currency": "BTC", "kind": "option"},
+            )
+            resp.raise_for_status()
+            data = resp.json()
 
             summaries = data.get("result", [])
             if not summaries:
