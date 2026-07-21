@@ -2,10 +2,10 @@
 News and Social Media Data Source
 Aggregates sentiment and news related to BTC
 """
-import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Optional, List, Dict, Any
 import httpx
+import threading
 from loguru import logger
 
 
@@ -24,6 +24,10 @@ class NewsSocialDataSource:
         """Initialize news/social data source."""
         self.session: Optional[httpx.AsyncClient] = None
         
+        # Persistent sync client
+        self._sync_client: Optional[httpx.Client] = None
+        self._lock = threading.Lock()
+
         # API endpoints (free tier alternatives)
         self.news_api_url = "https://cryptopanic.com/api/v1/posts/"
         self.sentiment_api_url = "https://api.alternative.me/fng/"  # Fear & Greed
@@ -33,6 +37,59 @@ class NewsSocialDataSource:
         self._last_news: List[Dict[str, Any]] = []
         
         logger.info("Initialized News/Social data source")
+
+    def _connect_sync_internal(self) -> bool:
+        """Thread-safe synchronous connection helper."""
+        with self._lock:
+            if self._sync_client is not None:
+                return True
+            try:
+                self._sync_client = httpx.Client(
+                    timeout=10.0,
+                    headers={"User-Agent": "PolymarketBot/1.0"}
+                )
+                resp = self._sync_client.get(self.sentiment_api_url)
+                resp.raise_for_status()
+                logger.info("✓ Connected to News/Social APIs (sync pooled)")
+                return True
+            except Exception as e:
+                logger.error(f"Failed to connect to News/Social APIs (sync): {e}")
+                self._sync_client = None
+                return False
+
+    def connect_sync(self) -> bool:
+        """Establish synchronous persistent connection."""
+        return self._connect_sync_internal()
+
+    def disconnect_sync(self) -> None:
+        """Close synchronous persistent connection."""
+        with self._lock:
+            if self._sync_client:
+                self._sync_client.close()
+                self._sync_client = None
+                logger.info("Disconnected from News/Social APIs (sync)")
+
+    def get_fear_greed_index_sync(self) -> Optional[Dict[str, Any]]:
+        """Get Fear & Greed index synchronously using pooled client."""
+        if self._sync_client is None:
+            if not self._connect_sync_internal():
+                return None
+        try:
+            resp = self._sync_client.get(self.sentiment_api_url)
+            resp.raise_for_status()
+            data = resp.json()
+            current = data["data"][0]
+            sentiment = {
+                "timestamp": datetime.fromtimestamp(int(current["timestamp"])),
+                "value": int(current["value"]),
+                "classification": current["value_classification"],
+                "time_until_update": current.get("time_until_update"),
+            }
+            self._last_sentiment = sentiment
+            return sentiment
+        except Exception as e:
+            logger.error(f"Error fetching Fear & Greed Index (sync): {e}")
+            return None
     
     async def connect(self) -> bool:
         """
