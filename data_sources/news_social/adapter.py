@@ -5,6 +5,7 @@ Aggregates sentiment and news related to BTC
 import asyncio
 from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any
+import threading
 import httpx
 from loguru import logger
 
@@ -23,6 +24,8 @@ class NewsSocialDataSource:
     def __init__(self):
         """Initialize news/social data source."""
         self.session: Optional[httpx.AsyncClient] = None
+        self.session_sync: Optional[httpx.Client] = None
+        self._lock = threading.Lock()
         
         # API endpoints (free tier alternatives)
         self.news_api_url = "https://cryptopanic.com/api/v1/posts/"
@@ -33,6 +36,66 @@ class NewsSocialDataSource:
         self._last_news: List[Dict[str, Any]] = []
         
         logger.info("Initialized News/Social data source")
+
+    def connect_sync(self) -> bool:
+        """
+        Connect to APIs synchronously with connection pooling.
+
+        Returns:
+            True if connection successful
+        """
+        with self._lock:
+            try:
+                if self.session_sync is None:
+                    self.session_sync = httpx.Client(
+                        timeout=15.0,
+                        headers={"User-Agent": "PolymarketBot/1.0"}
+                    )
+                return True
+            except Exception as e:
+                logger.error(f"Failed to connect synchronously to News APIs: {e}")
+                return False
+
+    def disconnect_sync(self) -> None:
+        """Close synchronous connection pool."""
+        with self._lock:
+            if self.session_sync:
+                try:
+                    self.session_sync.close()
+                except Exception:
+                    pass
+                self.session_sync = None
+                logger.info("Disconnected from News/Social APIs synchronously")
+
+    def get_fear_greed_index_sync(self) -> Optional[Dict[str, Any]]:
+        """
+        Get Fear & Greed Index synchronously using persistent connection pool.
+
+        Returns:
+            Dict with value, classification, and timestamp
+        """
+        try:
+            self.connect_sync()
+            response = self.session_sync.get(self.sentiment_api_url)
+            response.raise_for_status()
+
+            data = response.json()
+            current = data["data"][0]
+
+            sentiment = {
+                "timestamp": datetime.fromtimestamp(int(current["timestamp"])),
+                "value": int(current["value"]),  # 0-100
+                "classification": current["value_classification"],  # "Extreme Fear", "Fear", etc.
+                "time_until_update": current.get("time_until_update"),
+            }
+
+            self._last_sentiment = sentiment
+
+            logger.debug(f"Fear & Greed Index (sync): {sentiment['value']} ({sentiment['classification']})")
+            return sentiment
+        except Exception as e:
+            logger.error(f"Error fetching Fear & Greed Index synchronously: {e}")
+            return None
     
     async def connect(self) -> bool:
         """

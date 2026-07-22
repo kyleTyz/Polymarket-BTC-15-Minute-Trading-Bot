@@ -312,6 +312,17 @@ class IntegratedBTCStrategy(Strategy):
         logger.info("INTEGRATED BTC STRATEGY STARTED - FIXED VERSION")
         logger.info("=" * 80)
 
+        # Pre-warm connection pools for external data sources
+        try:
+            from data_sources.coinbase.adapter import get_coinbase_source
+            from data_sources.news_social.adapter import get_news_social_source
+            logger.info("⚡ Bolt: Pre-warming synchronous persistent connection pools...")
+            get_coinbase_source().connect_sync()
+            get_news_social_source().connect_sync()
+            logger.info("⚡ Bolt: Sockets pre-warmed successfully!")
+        except Exception as e:
+            logger.warning(f"Failed to pre-warm connection pools: {e}")
+
         # =========================================================================
         # FIX 2: Load ALL BTC instruments at startup
         # =========================================================================
@@ -789,13 +800,13 @@ class IntegratedBTCStrategy(Strategy):
 
         # --- Always-available stats from local price_history ---
         recent_prices = [float(p) for p in self.price_history[-20:]]
-        sma_20 = sum(recent_prices) / len(recent_prices)
-        deviation = (current_price_float - sma_20) / sma_20
+        sma_20 = sum(recent_prices) / len(recent_prices) if recent_prices else 0.0
+        deviation = (current_price_float - sma_20) / sma_20 if sma_20 else 0.0
         momentum = (
             (current_price_float - float(self.price_history[-5])) / float(self.price_history[-5])
-            if len(self.price_history) >= 5 else 0.0
+            if len(self.price_history) >= 5 and float(self.price_history[-5]) != 0.0 else 0.0
         )
-        variance = sum((p - sma_20) ** 2 for p in recent_prices) / len(recent_prices)
+        variance = sum((p - sma_20) ** 2 for p in recent_prices) / len(recent_prices) if recent_prices else 0.0
         volatility = math.sqrt(variance)
 
         metadata = {
@@ -808,39 +819,40 @@ class IntegratedBTCStrategy(Strategy):
             "yes_token_id": self._yes_token_id,
         }
 
-        # --- Real sentiment: Fear & Greed Index via NewsSocialDataSource ---
-        try:
-            from data_sources.news_social.adapter import NewsSocialDataSource
-            news_source = NewsSocialDataSource()
-            await news_source.connect()
-            fg = await news_source.get_fear_greed_index()
-            await news_source.disconnect()
-            if fg and "value" in fg:
-                metadata["sentiment_score"] = float(fg["value"])
-                metadata["sentiment_classification"] = fg.get("classification", "")
-                logger.info(
-                    f"Fear & Greed: {metadata['sentiment_score']:.0f} "
-                    f"({metadata['sentiment_classification']})"
-                )
-            else:
-                logger.warning("Fear & Greed fetch returned no data — sentiment processor skipped")
-        except Exception as e:
-            logger.warning(f"Could not fetch Fear & Greed index: {e} — sentiment processor skipped")
+        # --- Parallel fetching of external APIs using persistent connection pooling ---
+        from data_sources.coinbase.adapter import get_coinbase_source
+        from data_sources.news_social.adapter import get_news_social_source
 
-        # --- Real spot price: Coinbase BTC-USD REST API ---
-        try:
-            from data_sources.coinbase.adapter import CoinbaseDataSource
-            coinbase = CoinbaseDataSource()
-            await coinbase.connect()
-            spot = await coinbase.get_current_price()
-            await coinbase.disconnect()
-            if spot:
-                metadata["spot_price"] = float(spot)
-                logger.info(f"Coinbase spot price: ${float(spot):,.2f}")
-            else:
-                logger.warning("Coinbase price fetch returned None — divergence processor skipped")
-        except Exception as e:
-            logger.warning(f"Could not fetch Coinbase spot price: {e} — divergence processor skipped")
+        async def fetch_fg():
+            try:
+                news_source = get_news_social_source()
+                fg = await asyncio.to_thread(news_source.get_fear_greed_index_sync)
+                if fg and "value" in fg:
+                    metadata["sentiment_score"] = float(fg["value"])
+                    metadata["sentiment_classification"] = fg.get("classification", "")
+                    logger.info(
+                        f"Fear & Greed: {metadata['sentiment_score']:.0f} "
+                        f"({metadata['sentiment_classification']})"
+                    )
+                else:
+                    logger.warning("Fear & Greed fetch returned no data — sentiment processor skipped")
+            except Exception as e:
+                logger.warning(f"Could not fetch Fear & Greed index: {e} — sentiment processor skipped")
+
+        async def fetch_spot():
+            try:
+                coinbase = get_coinbase_source()
+                spot = await asyncio.to_thread(coinbase.get_current_price_sync)
+                if spot:
+                    metadata["spot_price"] = float(spot)
+                    logger.info(f"Coinbase spot price: ${float(spot):,.2f}")
+                else:
+                    logger.warning("Coinbase price fetch returned None — divergence processor skipped")
+            except Exception as e:
+                logger.warning(f"Could not fetch Coinbase spot price: {e} — divergence processor skipped")
+
+        # Execute parallel fetches via thread pool
+        await asyncio.gather(fetch_fg(), fetch_spot())
 
         logger.info(
             f"Market context — deviation={deviation:.2%}, "
@@ -1292,6 +1304,18 @@ class IntegratedBTCStrategy(Strategy):
     def on_stop(self):
         logger.info("Integrated BTC strategy stopped")
         logger.info(f"Total paper trades recorded: {len(self.paper_trades)}")
+
+        # Disconnect synchronous connection pools safely
+        try:
+            from data_sources.coinbase.adapter import get_coinbase_source
+            from data_sources.news_social.adapter import get_news_social_source
+            logger.info("⚡ Bolt: Disconnecting synchronous persistent connection pools...")
+            get_coinbase_source().disconnect_sync()
+            get_news_social_source().disconnect_sync()
+            logger.info("⚡ Bolt: Sockets disconnected successfully!")
+        except Exception as e:
+            logger.warning(f"Failed to disconnect connection pools: {e}")
+
         if self.grafana_exporter:
             import asyncio
             try:
