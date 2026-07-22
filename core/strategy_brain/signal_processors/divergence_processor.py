@@ -134,6 +134,8 @@ class PriceDivergenceProcessor(BaseSignalProcessor):
             f"spot_price={'${:,.2f}'.format(spot_price) if spot_price else 'N/A'}"
         )
 
+        divergence_pct = abs(poly_prob - float(spot_price)) / float(spot_price) if spot_price else 0.0
+
         # =====================================================================
         # SIGNAL 1: EXTREME PROBABILITY FADE
         # If the market has already priced in a strong move, fade it.
@@ -160,6 +162,7 @@ class PriceDivergenceProcessor(BaseSignalProcessor):
                         "poly_prob": poly_prob,
                         "spot_momentum": spot_momentum,
                         "extremeness": extremeness,
+                        "divergence_pct": divergence_pct,
                     }
                 )
                 self._record_signal(signal)
@@ -190,6 +193,7 @@ class PriceDivergenceProcessor(BaseSignalProcessor):
                         "poly_prob": poly_prob,
                         "spot_momentum": spot_momentum,
                         "extremeness": extremeness,
+                        "divergence_pct": divergence_pct,
                     }
                 )
                 self._record_signal(signal)
@@ -236,6 +240,7 @@ class PriceDivergenceProcessor(BaseSignalProcessor):
                     "poly_prob": poly_prob,
                     "spot_momentum": spot_momentum,
                     "momentum_strength": momentum_strength,
+                    "divergence_pct": divergence_pct,
                 }
             )
             self._record_signal(signal)
