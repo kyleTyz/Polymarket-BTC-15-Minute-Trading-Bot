@@ -41,6 +41,17 @@ async def test_risk_engine():
     try:
         risk = get_risk_engine()
         
+        # Save original limits to avoid singleton leakage, customize for the test's size expectations
+        orig_limits = risk.limits
+        risk.limits = RiskLimits(
+            max_position_size=Decimal("100.0"),
+            max_total_exposure=Decimal("500.0"),
+            max_positions=5,
+            max_drawdown_pct=0.15,
+            max_loss_per_day=Decimal("50.0"),
+            max_leverage=1.0,
+        )
+
         # Test position validation
         console.print("Testing position validation...", end="")
         
@@ -55,6 +66,7 @@ async def test_risk_engine():
             console.print(" [green]✓ Valid position accepted[/green]")
         else:
             console.print(f" [red]✗ Unexpected rejection: {error}[/red]")
+            risk.limits = orig_limits
             return False
         
         # Invalid position (too large)
@@ -68,6 +80,7 @@ async def test_risk_engine():
             console.print(f" [green]✓ Oversized position rejected: {error}[/green]")
         else:
             console.print(" [red]✗ Should have rejected oversized position[/red]")
+            risk.limits = orig_limits
             return False
         
         # Test position size calculation
@@ -115,6 +128,11 @@ async def test_risk_engine():
         console.print(f"  Exposure: ${summary['exposure']['current']:.2f}")
         console.print(f"  Unrealized P&L: ${summary['pnl']['unrealized']:.2f}")
         
+        # Clear test positions to prevent singleton state leakage
+        risk._positions.clear()
+
+        # Restore limits before completing the test
+        risk.limits = orig_limits
         console.print("\n[green]✓ Risk Engine - Tests passed![/green]")
         return True
         

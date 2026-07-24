@@ -752,16 +752,6 @@ class IntegratedBTCStrategy(Strategy):
     # ------------------------------------------------------------------
 
     def _make_trading_decision_sync(self, current_price):
-        from decimal import Decimal
-        price_decimal = Decimal(str(current_price))
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            loop.run_until_complete(self._make_trading_decision(price_decimal))
-        finally:
-            loop.close()
-    
-    def _make_trading_decision_sync(self, current_price):
         """Synchronous wrapper for trading decision (called from executor)."""
         # Convert float back to Decimal for processing
         from decimal import Decimal
@@ -776,7 +766,7 @@ class IntegratedBTCStrategy(Strategy):
             
     async def _fetch_market_context(self, current_price: Decimal) -> dict:
         """
-        Fetch REAL external data to populate signal processor metadata.
+        Fetch REAL external data in parallel with connection pooling to populate signal processor metadata.
 
         Returns a dict with:
           - sentiment_score (float 0-100): live Fear & Greed index, or None
@@ -808,39 +798,57 @@ class IntegratedBTCStrategy(Strategy):
             "yes_token_id": self._yes_token_id,
         }
 
-        # --- Real sentiment: Fear & Greed Index via NewsSocialDataSource ---
-        try:
-            from data_sources.news_social.adapter import NewsSocialDataSource
-            news_source = NewsSocialDataSource()
-            await news_source.connect()
-            fg = await news_source.get_fear_greed_index()
-            await news_source.disconnect()
-            if fg and "value" in fg:
-                metadata["sentiment_score"] = float(fg["value"])
-                metadata["sentiment_classification"] = fg.get("classification", "")
-                logger.info(
-                    f"Fear & Greed: {metadata['sentiment_score']:.0f} "
-                    f"({metadata['sentiment_classification']})"
-                )
-            else:
-                logger.warning("Fear & Greed fetch returned no data — sentiment processor skipped")
-        except Exception as e:
-            logger.warning(f"Could not fetch Fear & Greed index: {e} — sentiment processor skipped")
+        # Get persistent connection singletons for pooling
+        from data_sources.news_social.adapter import get_news_social_source
+        from data_sources.coinbase.adapter import get_coinbase_source
 
-        # --- Real spot price: Coinbase BTC-USD REST API ---
-        try:
-            from data_sources.coinbase.adapter import CoinbaseDataSource
-            coinbase = CoinbaseDataSource()
+        news_source = get_news_social_source()
+        coinbase = get_coinbase_source()
+
+        # Connect lazily if not already connected
+        if news_source.session is None:
+            await news_source.connect()
+        if coinbase.session is None:
             await coinbase.connect()
-            spot = await coinbase.get_current_price()
-            await coinbase.disconnect()
-            if spot:
-                metadata["spot_price"] = float(spot)
-                logger.info(f"Coinbase spot price: ${float(spot):,.2f}")
-            else:
-                logger.warning("Coinbase price fetch returned None — divergence processor skipped")
-        except Exception as e:
-            logger.warning(f"Could not fetch Coinbase spot price: {e} — divergence processor skipped")
+
+        async def fetch_fear_greed():
+            try:
+                fg = await news_source.get_fear_greed_index()
+                if fg and "value" in fg:
+                    logger.info(
+                        f"Fear & Greed: {fg['value']} "
+                        f"({fg.get('classification', '')})"
+                    )
+                    return fg
+                else:
+                    logger.warning("Fear & Greed fetch returned no data — sentiment processor skipped")
+            except Exception as e:
+                logger.warning(f"Could not fetch Fear & Greed index: {e} — sentiment processor skipped")
+            return None
+
+        async def fetch_coinbase_price():
+            try:
+                spot = await coinbase.get_current_price()
+                if spot:
+                    logger.info(f"Coinbase spot price: ${float(spot):,.2f}")
+                    return spot
+                else:
+                    logger.warning("Coinbase price fetch returned None — divergence processor skipped")
+            except Exception as e:
+                logger.warning(f"Could not fetch Coinbase spot price: {e} — divergence processor skipped")
+            return None
+
+        # Execute requests concurrently to minimize API lookup time (latency reduction)
+        fg_data, spot_data = await asyncio.gather(fetch_fear_greed(), fetch_coinbase_price(), return_exceptions=True)
+
+        # Handle Fear & Greed results
+        if fg_data and not isinstance(fg_data, Exception) and "value" in fg_data:
+            metadata["sentiment_score"] = float(fg_data["value"])
+            metadata["sentiment_classification"] = fg_data.get("classification", "")
+
+        # Handle Coinbase results
+        if spot_data and not isinstance(spot_data, Exception):
+            metadata["spot_price"] = float(spot_data)
 
         logger.info(
             f"Market context — deviation={deviation:.2%}, "
@@ -1292,13 +1300,35 @@ class IntegratedBTCStrategy(Strategy):
     def on_stop(self):
         logger.info("Integrated BTC strategy stopped")
         logger.info(f"Total paper trades recorded: {len(self.paper_trades)}")
-        if self.grafana_exporter:
-            import asyncio
-            try:
-                loop = asyncio.new_event_loop()
-                loop.run_until_complete(self.grafana_exporter.stop())
-            except Exception:
-                pass
+
+        # Clean up persistent connections and exporters
+        import asyncio
+        try:
+            loop = asyncio.new_event_loop()
+
+            async def cleanup_async():
+                if self.grafana_exporter:
+                    try:
+                        await self.grafana_exporter.stop()
+                    except Exception as e:
+                        logger.debug(f"Error stopping Grafana exporter: {e}")
+
+                try:
+                    from data_sources.coinbase.adapter import get_coinbase_source
+                    from data_sources.news_social.adapter import get_news_social_source
+                    cb = get_coinbase_source()
+                    ns = get_news_social_source()
+                    if cb.session:
+                        await cb.disconnect()
+                    if ns.session:
+                        await ns.disconnect()
+                except Exception as e:
+                    logger.debug(f"Error disconnecting data sources: {e}")
+
+            loop.run_until_complete(cleanup_async())
+            loop.close()
+        except Exception as e:
+            logger.debug(f"Error during strategy shutdown cleanup: {e}")
 
 # ---------------------------------------------------------------------------
 # Runner
