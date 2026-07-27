@@ -1,0 +1,3 @@
+## 2026-07-27 - Eliminating Redundant Connection Check HTTP Requests in Data Adapters
+**Learning:** In `CoinbaseDataSource` and `NewsSocialDataSource`, calling `connect()` originally performed an extra 'test connection' request to the API. When fetching market context in the hot-path (e.g. tick loop), this double-request overhead significantly increases tick processing latency. By adding a `test_connection` flag, we can bypass the ping check and immediately fetch the target resource.
+**Action:** Always verify if adapter initialization or connect methods perform implicit test/ping requests. Expose option to disable them in performance-critical loops.
