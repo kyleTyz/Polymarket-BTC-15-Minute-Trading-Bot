@@ -33,6 +33,7 @@ API USED (completely free, no auth required):
     - days to expiry (parsed from instrument name)
 """
 import httpx
+import threading
 from decimal import Decimal
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List, Tuple
@@ -79,6 +80,10 @@ class DeribitPCRProcessor(BaseSignalProcessor):
         self.cache_seconds = cache_seconds
         self.min_confidence = min_confidence
 
+        # Persistent HTTP client with connection pooling
+        self._lock = threading.Lock()
+        self._client: Optional[httpx.Client] = None
+
         # Cache
         self._cached_result: Optional[Dict] = None
         self._cache_time: Optional[datetime] = None
@@ -91,8 +96,22 @@ class DeribitPCRProcessor(BaseSignalProcessor):
         )
 
     def _get_client(self) -> httpx.Client:
-        """Return a synchronous httpx client (safe inside NautilusTrader's event loop)."""
-        return httpx.Client(timeout=8.0)
+        """Get or create a persistent synchronous httpx client."""
+        if self._client is None or self._client.is_closed:
+            with self._lock:
+                if self._client is None or self._client.is_closed:
+                    self._client = httpx.Client(
+                        timeout=8.0,
+                        headers={"User-Agent": "PolymarketBot/1.0"}
+                    )
+        return self._client
+
+    def stop(self) -> None:
+        """Perform resource cleanup."""
+        with self._lock:
+            if self._client and not self._client.is_closed:
+                self._client.close()
+                logger.info(f"{self.name} persistent client closed")
 
     def _parse_dte(self, instrument_name: str) -> Optional[int]:
         """
@@ -114,13 +133,13 @@ class DeribitPCRProcessor(BaseSignalProcessor):
     def _fetch_pcr(self) -> Optional[Dict]:
         """Fetch and compute PCR from Deribit synchronously."""
         try:
-            with self._get_client() as client:
-                resp = client.get(
-                    DERIBIT_URL,
-                    params={"currency": "BTC", "kind": "option"},
-                )
-                resp.raise_for_status()
-                data = resp.json()
+            client = self._get_client()
+            resp = client.get(
+                DERIBIT_URL,
+                params={"currency": "BTC", "kind": "option"},
+            )
+            resp.raise_for_status()
+            data = resp.json()
 
             summaries = data.get("result", [])
             if not summaries:
