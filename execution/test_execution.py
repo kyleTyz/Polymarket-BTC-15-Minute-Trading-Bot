@@ -40,6 +40,18 @@ async def test_risk_engine():
     
     try:
         risk = get_risk_engine()
+        # Save original limits and positions to avoid test state leakage
+        orig_limits = risk.limits
+        orig_positions = risk._positions.copy()
+        risk.limits = RiskLimits(
+            max_position_size=Decimal("100.0"),
+            max_total_exposure=Decimal("500.0"),
+            max_positions=5,
+            max_drawdown_pct=0.15,
+            max_loss_per_day=Decimal("50.0"),
+            max_leverage=1.0,
+        )
+        risk._positions = {}
         
         # Test position validation
         console.print("Testing position validation...", end="")
@@ -115,10 +127,17 @@ async def test_risk_engine():
         console.print(f"  Exposure: ${summary['exposure']['current']:.2f}")
         console.print(f"  Unrealized P&L: ${summary['pnl']['unrealized']:.2f}")
         
+        # Restore original limits and positions
+        risk.limits = orig_limits
+        risk._positions = orig_positions
+
         console.print("\n[green]✓ Risk Engine - Tests passed![/green]")
         return True
         
     except Exception as e:
+        # Restore in case of failure
+        risk.limits = orig_limits
+        risk._positions = orig_positions
         console.print(f"\n[red]Error testing risk engine: {e}[/red]")
         import traceback
         traceback.print_exc()

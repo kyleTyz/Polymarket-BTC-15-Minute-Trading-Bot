@@ -126,6 +126,10 @@ class BaseSignalProcessor(ABC):
     def is_enabled(self) -> bool:
         """Check if processor is enabled."""
         return self._enabled
+
+    def stop(self) -> None:
+        """Perform resource cleanup (e.g., closing persistent clients)."""
+        pass
     
     @property
     def signals_generated(self) -> int:
