@@ -17,7 +17,6 @@ import typer
 from rich.console import Console
 from rich.table import Table
 from rich.panel import Panel
-from loguru import logger
 
 
 import os
@@ -88,7 +87,8 @@ async def test_signal_processors():
         if signal:
             console.print(" [green]✓ Divergence detected![/green]")
             console.print(f"  Direction: {signal.direction.value}")
-            console.print(f"  Divergence: {signal.metadata['divergence_pct']:.2%}")
+            divergence_pct = signal.metadata.get('divergence_pct', signal.metadata.get('spot_momentum', 0.0))
+            console.print(f"  Divergence: {divergence_pct:.2%}")
         else:
             console.print(" [yellow]⚠ No divergence detected[/yellow]")
         
