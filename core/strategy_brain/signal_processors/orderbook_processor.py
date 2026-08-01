@@ -82,7 +82,8 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
         self.min_confidence = min_confidence
         self.top_levels = top_levels
 
-        # HTTP client created fresh per request (synchronous, safe in Nautilus event loop)
+        # Persistent synchronous client for connection pooling
+        self._client: Optional[httpx.Client] = None
         self._cache: Optional[Dict] = None
 
         logger.info(
@@ -93,19 +94,27 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
         )
 
     def _get_client(self) -> httpx.Client:
-        """Return a synchronous httpx client (safe inside NautilusTrader's event loop)."""
-        return httpx.Client(timeout=5.0)
+        """Return a persistent synchronous httpx client (safe inside NautilusTrader's event loop)."""
+        if self._client is None or self._client.is_closed:
+            self._client = httpx.Client(
+                timeout=5.0,
+                headers={
+                    "User-Agent": "PolymarketBot/1.0",
+                    "Accept": "application/json",
+                }
+            )
+        return self._client
 
     def fetch_order_book(self, token_id: str) -> Optional[Dict]:
-        """Fetch order book from Polymarket CLOB synchronously."""
+        """Fetch order book from Polymarket CLOB synchronously using connection pooling."""
         try:
-            with self._get_client() as client:
-                resp = client.get(
-                    f"{CLOB_BASE}/book",
-                    params={"token_id": token_id},
-                )
-                resp.raise_for_status()
-                return resp.json()
+            client = self._get_client()
+            resp = client.get(
+                f"{CLOB_BASE}/book",
+                params={"token_id": token_id},
+            )
+            resp.raise_for_status()
+            return resp.json()
         except Exception as e:
             logger.warning(f"OrderBook fetch failed for {token_id[:16]}…: {e}")
             return None
@@ -235,3 +244,9 @@ class OrderBookImbalanceProcessor(BaseSignalProcessor):
         except Exception as e:
             logger.warning(f"OrderBookImbalance process error: {e}")
             return None
+
+    def stop(self) -> None:
+        """Close persistent HTTP client."""
+        if self._client and not self._client.is_closed:
+            self._client.close()
+            logger.info("OrderBookImbalanceProcessor: Closed persistent HTTP client.")

@@ -38,8 +38,19 @@ async def test_risk_engine():
     """Test risk management engine."""
     console.print("\n[cyan]═══ Testing Risk Engine ═══[/cyan]")
     
+    risk = get_risk_engine()
+    original_limits = risk.limits
+
     try:
-        risk = get_risk_engine()
+        # Override with higher limits for testing
+        risk.limits = RiskLimits(
+            max_position_size=Decimal("100.0"),
+            max_total_exposure=Decimal("500.0"),
+            max_positions=5,
+            max_drawdown_pct=0.15,
+            max_loss_per_day=Decimal("50.0"),
+            max_leverage=1.0,
+        )
         
         # Test position validation
         console.print("Testing position validation...", end="")
@@ -123,6 +134,10 @@ async def test_risk_engine():
         import traceback
         traceback.print_exc()
         return False
+    finally:
+        # Clear positions and restore original limits to avoid state leakage
+        risk._positions = {}
+        risk.limits = original_limits
 
 
 async def test_execution_engine():
