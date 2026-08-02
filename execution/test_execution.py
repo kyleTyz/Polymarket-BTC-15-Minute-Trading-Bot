@@ -46,7 +46,7 @@ async def test_risk_engine():
         
         # Valid position
         is_valid, error = risk.validate_new_position(
-            size=Decimal("50.0"),
+            size=Decimal("0.5"),
             direction="long",
             current_price=Decimal("65000"),
         )
@@ -90,7 +90,7 @@ async def test_risk_engine():
         
         risk.add_position(
             position_id="test_pos_1",
-            size=Decimal("50.0"),
+            size=Decimal("0.5"),
             entry_price=Decimal("65000"),
             direction="long",
             stop_loss=Decimal("58500"),  # -10%
@@ -103,7 +103,7 @@ async def test_risk_engine():
         risk_pos = risk.update_position("test_pos_1", Decimal("67000"))
         
         if risk_pos and risk_pos.unrealized_pnl > 0:
-            console.print(f"  Unrealized P&L: ${risk_pos.unrealized_pnl:+.2f}")
+            console.print(f"  Unrealized P&L: ${risk_pos.unrealized_pnl:+.4f}")
             console.print(f"  Risk Level: {risk_pos.risk_level.value}")
         
         # Get risk summary
@@ -113,7 +113,10 @@ async def test_risk_engine():
         console.print(" [green]✓ Summary generated[/green]")
         console.print(f"  Positions: {summary['positions']['count']}")
         console.print(f"  Exposure: ${summary['exposure']['current']:.2f}")
-        console.print(f"  Unrealized P&L: ${summary['pnl']['unrealized']:.2f}")
+        console.print(f"  Unrealized P&L: ${summary['pnl']['unrealized']:.4f}")
+
+        # Clean up the test position so we don't leak state/exposure to subsequent tests
+        risk.remove_position("test_pos_1", Decimal("67000"))
         
         console.print("\n[green]✓ Risk Engine - Tests passed![/green]")
         return True
