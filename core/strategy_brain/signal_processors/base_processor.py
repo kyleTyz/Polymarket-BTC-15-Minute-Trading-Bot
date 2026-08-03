@@ -150,3 +150,7 @@ class BaseSignalProcessor(ABC):
                 "score": self._last_signal.score,
             } if self._last_signal else None
         }
+
+    def stop(self) -> None:
+        """Clean up any resources used by the processor."""
+        pass
