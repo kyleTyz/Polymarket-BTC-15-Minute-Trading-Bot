@@ -2,7 +2,6 @@
 Coinbase Data Source Adapter
 Fetches BTC price data from Coinbase Pro API
 """
-import asyncio
 from datetime import datetime
 from decimal import Decimal
 from typing import Optional, List, Dict, Any
@@ -43,10 +42,13 @@ class CoinbaseDataSource:
         
         logger.info(f"Initialized Coinbase data source for {product_id}")
     
-    async def connect(self) -> bool:
+    async def connect(self, test_connection: bool = True) -> bool:
         """
         Connect to Coinbase API.
         
+        Args:
+            test_connection: Whether to perform a test request to verify the connection.
+
         Returns:
             True if connection successful
         """
@@ -60,9 +62,10 @@ class CoinbaseDataSource:
                 }
             )
             
-            # Test connection
-            response = await self.session.get(f"/products/{self.product_id}")
-            response.raise_for_status()
+            if test_connection:
+                # Test connection
+                response = await self.session.get(f"/products/{self.product_id}")
+                response.raise_for_status()
             
             logger.info("✓ Connected to Coinbase API")
             return True

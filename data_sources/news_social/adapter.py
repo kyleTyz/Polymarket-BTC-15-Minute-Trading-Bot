@@ -2,8 +2,7 @@
 News and Social Media Data Source
 Aggregates sentiment and news related to BTC
 """
-import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Optional, List, Dict, Any
 import httpx
 from loguru import logger
@@ -34,10 +33,13 @@ class NewsSocialDataSource:
         
         logger.info("Initialized News/Social data source")
     
-    async def connect(self) -> bool:
+    async def connect(self, test_connection: bool = True) -> bool:
         """
         Connect to APIs.
         
+        Args:
+            test_connection: Whether to perform a test request to verify the connection.
+
         Returns:
             True if connection successful
         """
@@ -47,9 +49,10 @@ class NewsSocialDataSource:
                 headers={"User-Agent": "PolymarketBot/1.0"}
             )
             
-            # Test connection with Fear & Greed Index (no API key needed)
-            response = await self.session.get(self.sentiment_api_url)
-            response.raise_for_status()
+            if test_connection:
+                # Test connection with Fear & Greed Index (no API key needed)
+                response = await self.session.get(self.sentiment_api_url)
+                response.raise_for_status()
             
             logger.info("✓ Connected to News/Social APIs")
             return True
