@@ -808,39 +808,48 @@ class IntegratedBTCStrategy(Strategy):
             "yes_token_id": self._yes_token_id,
         }
 
-        # --- Real sentiment: Fear & Greed Index via NewsSocialDataSource ---
-        try:
-            from data_sources.news_social.adapter import NewsSocialDataSource
-            news_source = NewsSocialDataSource()
-            await news_source.connect()
-            fg = await news_source.get_fear_greed_index()
-            await news_source.disconnect()
-            if fg and "value" in fg:
-                metadata["sentiment_score"] = float(fg["value"])
-                metadata["sentiment_classification"] = fg.get("classification", "")
-                logger.info(
-                    f"Fear & Greed: {metadata['sentiment_score']:.0f} "
-                    f"({metadata['sentiment_classification']})"
-                )
-            else:
-                logger.warning("Fear & Greed fetch returned no data — sentiment processor skipped")
-        except Exception as e:
-            logger.warning(f"Could not fetch Fear & Greed index: {e} — sentiment processor skipped")
+        # Concurrently fetch external metadata using persistent singletons
+        from data_sources.news_social.adapter import get_news_social_source
+        from data_sources.coinbase.adapter import get_coinbase_source
 
-        # --- Real spot price: Coinbase BTC-USD REST API ---
-        try:
-            from data_sources.coinbase.adapter import CoinbaseDataSource
-            coinbase = CoinbaseDataSource()
-            await coinbase.connect()
-            spot = await coinbase.get_current_price()
-            await coinbase.disconnect()
-            if spot:
-                metadata["spot_price"] = float(spot)
-                logger.info(f"Coinbase spot price: ${float(spot):,.2f}")
-            else:
-                logger.warning("Coinbase price fetch returned None — divergence processor skipped")
-        except Exception as e:
-            logger.warning(f"Could not fetch Coinbase spot price: {e} — divergence processor skipped")
+        async def fetch_fg():
+            try:
+                news_source = get_news_social_source()
+                await news_source.connect()
+                return await news_source.get_fear_greed_index()
+            except Exception as e:
+                logger.warning(f"Could not fetch Fear & Greed index: {e} — sentiment processor skipped")
+                return None
+
+        async def fetch_spot():
+            try:
+                coinbase = get_coinbase_source()
+                await coinbase.connect()
+                return await coinbase.get_current_price()
+            except Exception as e:
+                logger.warning(f"Could not fetch Coinbase spot price: {e} — divergence processor skipped")
+                return None
+
+        # Execute fetches in parallel
+        fg, spot = await asyncio.gather(fetch_fg(), fetch_spot(), return_exceptions=True)
+
+        # Process Fear & Greed result defensively
+        if fg and not isinstance(fg, Exception) and "value" in fg:
+            metadata["sentiment_score"] = float(fg["value"])
+            metadata["sentiment_classification"] = fg.get("classification", "")
+            logger.info(
+                f"Fear & Greed: {metadata['sentiment_score']:.0f} "
+                f"({metadata['sentiment_classification']})"
+            )
+        else:
+            logger.warning("Fear & Greed fetch returned no data — sentiment processor skipped")
+
+        # Process spot price result defensively
+        if spot and not isinstance(spot, Exception):
+            metadata["spot_price"] = float(spot)
+            logger.info(f"Coinbase spot price: ${float(spot):,.2f}")
+        else:
+            logger.warning("Coinbase price fetch returned None — divergence processor skipped")
 
         logger.info(
             f"Market context — deviation={deviation:.2%}, "
@@ -1299,6 +1308,24 @@ class IntegratedBTCStrategy(Strategy):
                 loop.run_until_complete(self.grafana_exporter.stop())
             except Exception:
                 pass
+
+        # Clean up persistent connections
+        try:
+            from data_sources.news_social.adapter import get_news_social_source
+            from data_sources.coinbase.adapter import get_coinbase_source
+            import asyncio
+
+            loop = asyncio.new_event_loop()
+            asyncio.set_event_loop(loop)
+            loop.run_until_complete(asyncio.gather(
+                get_news_social_source().disconnect(),
+                get_coinbase_source().disconnect(),
+                return_exceptions=True
+            ))
+            loop.close()
+            logger.info("✓ Persistent source connections disconnected")
+        except Exception as e:
+            logger.debug(f"Failed to close persistent connections on stop: {e}")
 
 # ---------------------------------------------------------------------------
 # Runner

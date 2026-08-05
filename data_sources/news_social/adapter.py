@@ -41,6 +41,8 @@ class NewsSocialDataSource:
         Returns:
             True if connection successful
         """
+        if self.session is not None:
+            return True
         try:
             self.session = httpx.AsyncClient(
                 timeout=30.0,
