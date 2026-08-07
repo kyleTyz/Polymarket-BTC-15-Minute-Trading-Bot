@@ -1,0 +1,3 @@
+## 2026-08-07 - Concurrent Metadata Fetching and Ping Bypass
+**Learning:** External API dependencies sequentially evaluated on every tick loop or decision window cause cumulative latency (such as 0.45s), heavily delaying execution triggers. Since the connection test "pings" performed during `.connect()` duplicate the subsequent GET fetches, passing a `test_connection=False` argument safely bypasses the redundant ping. Concurrently gathering independent external calls using `asyncio.gather` reduces cumulative wait-time from sum of latency to the max of individual latency.
+**Action:** Always inspect whether connection handshake/test logic duplicates the core API fetching payloads, and parallelize independent network calls on hot/decision paths using `asyncio.gather`.

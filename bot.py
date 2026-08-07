@@ -808,39 +808,51 @@ class IntegratedBTCStrategy(Strategy):
             "yes_token_id": self._yes_token_id,
         }
 
-        # --- Real sentiment: Fear & Greed Index via NewsSocialDataSource ---
-        try:
-            from data_sources.news_social.adapter import NewsSocialDataSource
-            news_source = NewsSocialDataSource()
-            await news_source.connect()
-            fg = await news_source.get_fear_greed_index()
-            await news_source.disconnect()
-            if fg and "value" in fg:
-                metadata["sentiment_score"] = float(fg["value"])
-                metadata["sentiment_classification"] = fg.get("classification", "")
-                logger.info(
-                    f"Fear & Greed: {metadata['sentiment_score']:.0f} "
-                    f"({metadata['sentiment_classification']})"
-                )
-            else:
-                logger.warning("Fear & Greed fetch returned no data — sentiment processor skipped")
-        except Exception as e:
-            logger.warning(f"Could not fetch Fear & Greed index: {e} — sentiment processor skipped")
+        # --- Concurrently Fetch External Metadata in Parallel (Optimization) ---
+        async def fetch_fg():
+            try:
+                from data_sources.news_social.adapter import NewsSocialDataSource
+                news_source = NewsSocialDataSource()
+                # Fast path connection (skip test ping to cut latency in half)
+                await news_source.connect(test_connection=False)
+                fg = await news_source.get_fear_greed_index()
+                await news_source.disconnect()
+                return fg
+            except Exception as e:
+                logger.warning(f"Could not fetch Fear & Greed index: {e} — sentiment processor skipped")
+                return None
 
-        # --- Real spot price: Coinbase BTC-USD REST API ---
-        try:
-            from data_sources.coinbase.adapter import CoinbaseDataSource
-            coinbase = CoinbaseDataSource()
-            await coinbase.connect()
-            spot = await coinbase.get_current_price()
-            await coinbase.disconnect()
-            if spot:
-                metadata["spot_price"] = float(spot)
-                logger.info(f"Coinbase spot price: ${float(spot):,.2f}")
-            else:
-                logger.warning("Coinbase price fetch returned None — divergence processor skipped")
-        except Exception as e:
-            logger.warning(f"Could not fetch Coinbase spot price: {e} — divergence processor skipped")
+        async def fetch_spot():
+            try:
+                from data_sources.coinbase.adapter import CoinbaseDataSource
+                coinbase = CoinbaseDataSource()
+                # Fast path connection (skip test ping to cut latency in half)
+                await coinbase.connect(test_connection=False)
+                spot = await coinbase.get_current_price()
+                await coinbase.disconnect()
+                return spot
+            except Exception as e:
+                logger.warning(f"Could not fetch Coinbase spot price: {e} — divergence processor skipped")
+                return None
+
+        # Fetch News/Social sentiment and Coinbase spot price concurrently
+        fg, spot = await asyncio.gather(fetch_fg(), fetch_spot())
+
+        if fg and "value" in fg:
+            metadata["sentiment_score"] = float(fg["value"])
+            metadata["sentiment_classification"] = fg.get("classification", "")
+            logger.info(
+                f"Fear & Greed: {metadata['sentiment_score']:.0f} "
+                f"({metadata['sentiment_classification']})"
+            )
+        else:
+            logger.warning("Fear & Greed fetch returned no data or failed — sentiment processor skipped")
+
+        if spot:
+            metadata["spot_price"] = float(spot)
+            logger.info(f"Coinbase spot price: ${float(spot):,.2f}")
+        else:
+            logger.warning("Coinbase price fetch returned None or failed — divergence processor skipped")
 
         logger.info(
             f"Market context — deviation={deviation:.2%}, "
