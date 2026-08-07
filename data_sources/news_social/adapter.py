@@ -34,10 +34,14 @@ class NewsSocialDataSource:
         
         logger.info("Initialized News/Social data source")
     
-    async def connect(self) -> bool:
+    async def connect(self, test_connection: bool = True) -> bool:
         """
         Connect to APIs.
         
+        Args:
+            test_connection: If True, tests connection with a ping request. Set to False
+                            to bypass the ping and reduce connection latency in hot paths.
+
         Returns:
             True if connection successful
         """
@@ -47,9 +51,10 @@ class NewsSocialDataSource:
                 headers={"User-Agent": "PolymarketBot/1.0"}
             )
             
-            # Test connection with Fear & Greed Index (no API key needed)
-            response = await self.session.get(self.sentiment_api_url)
-            response.raise_for_status()
+            if test_connection:
+                # Test connection with Fear & Greed Index (no API key needed)
+                response = await self.session.get(self.sentiment_api_url)
+                response.raise_for_status()
             
             logger.info("✓ Connected to News/Social APIs")
             return True
