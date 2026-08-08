@@ -2,8 +2,7 @@
 News and Social Media Data Source
 Aggregates sentiment and news related to BTC
 """
-import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Optional, List, Dict, Any
 import httpx
 from loguru import logger
@@ -41,6 +40,8 @@ class NewsSocialDataSource:
         Returns:
             True if connection successful
         """
+        if self.session is not None and not self.session.is_closed:
+            return True
         try:
             self.session = httpx.AsyncClient(
                 timeout=30.0,
@@ -62,6 +63,7 @@ class NewsSocialDataSource:
         """Close connections."""
         if self.session:
             await self.session.aclose()
+            self.session = None
             logger.info("Disconnected from News/Social APIs")
     
     async def get_fear_greed_index(self) -> Optional[Dict[str, Any]]:
@@ -219,7 +221,7 @@ class NewsSocialDataSource:
         try:
             sentiment = await self.get_fear_greed_index()
             return sentiment is not None
-        except:
+        except Exception:
             return False
 
 
