@@ -2,7 +2,6 @@
 Coinbase Data Source Adapter
 Fetches BTC price data from Coinbase Pro API
 """
-import asyncio
 from datetime import datetime
 from decimal import Decimal
 from typing import Optional, List, Dict, Any
@@ -50,6 +49,8 @@ class CoinbaseDataSource:
         Returns:
             True if connection successful
         """
+        if self.session is not None and not self.session.is_closed:
+            return True
         try:
             self.session = httpx.AsyncClient(
                 base_url=self.base_url,
@@ -75,6 +76,7 @@ class CoinbaseDataSource:
         """Close connection."""
         if self.session:
             await self.session.aclose()
+            self.session = None
             logger.info("Disconnected from Coinbase API")
     
     async def get_current_price(self) -> Optional[Decimal]:
@@ -259,7 +261,7 @@ class CoinbaseDataSource:
         try:
             price = await self.get_current_price()
             return price is not None
-        except:
+        except Exception:
             return False
 
 
