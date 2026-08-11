@@ -43,13 +43,16 @@ class CoinbaseDataSource:
         
         logger.info(f"Initialized Coinbase data source for {product_id}")
     
-    async def connect(self) -> bool:
+    async def connect(self, test_connection: bool = True) -> bool:
         """
         Connect to Coinbase API.
         
         Returns:
             True if connection successful
         """
+        if self.session is not None and not self.session.is_closed:
+            return True
+
         try:
             self.session = httpx.AsyncClient(
                 base_url=self.base_url,
@@ -60,9 +63,10 @@ class CoinbaseDataSource:
                 }
             )
             
-            # Test connection
-            response = await self.session.get(f"/products/{self.product_id}")
-            response.raise_for_status()
+            if test_connection:
+                # Test connection
+                response = await self.session.get(f"/products/{self.product_id}")
+                response.raise_for_status()
             
             logger.info("✓ Connected to Coinbase API")
             return True

@@ -3,6 +3,7 @@ News and Social Media Data Source
 Aggregates sentiment and news related to BTC
 """
 import asyncio
+import os
 from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any
 import httpx
@@ -34,22 +35,26 @@ class NewsSocialDataSource:
         
         logger.info("Initialized News/Social data source")
     
-    async def connect(self) -> bool:
+    async def connect(self, test_connection: bool = True) -> bool:
         """
         Connect to APIs.
         
         Returns:
             True if connection successful
         """
+        if self.session is not None and not self.session.is_closed:
+            return True
+
         try:
             self.session = httpx.AsyncClient(
                 timeout=30.0,
                 headers={"User-Agent": "PolymarketBot/1.0"}
             )
             
-            # Test connection with Fear & Greed Index (no API key needed)
-            response = await self.session.get(self.sentiment_api_url)
-            response.raise_for_status()
+            if test_connection:
+                # Test connection with Fear & Greed Index (no API key needed)
+                response = await self.session.get(self.sentiment_api_url)
+                response.raise_for_status()
             
             logger.info("✓ Connected to News/Social APIs")
             return True
@@ -115,9 +120,13 @@ class NewsSocialDataSource:
         """
         try:
             # Note: CryptoPanic free tier requires API key
-            # This is a placeholder - you'll need to sign up at cryptopanic.com
+            auth_token = os.getenv("CRYPTOPANIC_API_KEY", "YOUR_CRYPTOPANIC_API_KEY")
+            if not auth_token or auth_token == "YOUR_CRYPTOPANIC_API_KEY":
+                logger.debug("CryptoPanic API key not configured - skipping external network request")
+                return self._last_news
+
             params = {
-                "auth_token": "YOUR_CRYPTOPANIC_API_KEY",  # Get from cryptopanic.com
+                "auth_token": auth_token,
                 "filter": filter_,
                 "currencies": currencies,
                 "public": "true",

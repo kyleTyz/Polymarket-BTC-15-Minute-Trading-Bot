@@ -103,6 +103,17 @@ async def test_websocket_manager():
         
         binance = BinanceWebSocketSource()
         
+        # Mock connection and streaming for reliable sandbox execution
+        from unittest.mock import AsyncMock
+        binance.connect = AsyncMock(return_value=True)
+
+        async def mock_stream_ticker():
+            if binance.on_price_update:
+                await binance.on_price_update({"price": 65000.0, "price_change_percent": 0.5})
+            while True:
+                await asyncio.sleep(0.5)
+        binance.stream_ticker = mock_stream_ticker
+
         # Create WebSocket manager
         manager = WebSocketManager(
             name="Binance-Test",
