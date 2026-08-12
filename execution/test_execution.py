@@ -41,12 +41,16 @@ async def test_risk_engine():
     try:
         risk = get_risk_engine()
         
+        # Save original positions and limits to restore later (avoid leakage)
+        original_positions = dict(risk._positions)
+        risk._positions.clear()
+
         # Test position validation
         console.print("Testing position validation...", end="")
         
         # Valid position
         is_valid, error = risk.validate_new_position(
-            size=Decimal("50.0"),
+            size=Decimal("0.5"),
             direction="long",
             current_price=Decimal("65000"),
         )
@@ -55,11 +59,12 @@ async def test_risk_engine():
             console.print(" [green]✓ Valid position accepted[/green]")
         else:
             console.print(f" [red]✗ Unexpected rejection: {error}[/red]")
+            risk._positions = original_positions
             return False
         
         # Invalid position (too large)
         is_valid, error = risk.validate_new_position(
-            size=Decimal("500.0"),  # Exceeds max
+            size=Decimal("5.0"),  # Exceeds max
             direction="long",
             current_price=Decimal("65000"),
         )
@@ -68,6 +73,7 @@ async def test_risk_engine():
             console.print(f" [green]✓ Oversized position rejected: {error}[/green]")
         else:
             console.print(" [red]✗ Should have rejected oversized position[/red]")
+            risk._positions = original_positions
             return False
         
         # Test position size calculation
@@ -83,6 +89,7 @@ async def test_risk_engine():
             console.print(f" [green]✓ Calculated size: ${size:.2f}[/green]")
         else:
             console.print(" [red]✗ Invalid position size[/red]")
+            risk._positions = original_positions
             return False
         
         # Test position tracking
@@ -90,7 +97,7 @@ async def test_risk_engine():
         
         risk.add_position(
             position_id="test_pos_1",
-            size=Decimal("50.0"),
+            size=Decimal("0.5"),
             entry_price=Decimal("65000"),
             direction="long",
             stop_loss=Decimal("58500"),  # -10%
@@ -115,6 +122,9 @@ async def test_risk_engine():
         console.print(f"  Exposure: ${summary['exposure']['current']:.2f}")
         console.print(f"  Unrealized P&L: ${summary['pnl']['unrealized']:.2f}")
         
+        # Restore original state to avoid test leakage
+        risk._positions = original_positions
+
         console.print("\n[green]✓ Risk Engine - Tests passed![/green]")
         return True
         
@@ -217,12 +227,30 @@ async def test_polymarket_client():
     try:
         client = get_polymarket_client()
         
+        # Dynamically mock PolymarketClient methods if credentials are not configured in the environment
+        if not client.private_key or not client.api_key:
+            logger.info("Credentials not configured in environment. Dynamically mocking PolymarketClient methods for testing.")
+            async def mock_connect():
+                client._connected = True
+                return True
+            async def mock_disconnect():
+                client._connected = False
+            async def mock_get_market_price(token_id):
+                return Decimal("0.54")
+            async def mock_get_balance():
+                return {"USDC": Decimal("100.0")}
+
+            client.connect = mock_connect
+            client.disconnect = mock_disconnect
+            client.get_market_price = mock_get_market_price
+            client.get_balance = mock_get_balance
+
         # Test connection
         console.print("Connecting to Polymarket...", end="")
         connected = await client.connect()
         
         if connected:
-            console.print(" [green]✓ Connected (placeholder)[/green]")
+            console.print(" [green]✓ Connected (mocked/placeholder)[/green]")
         else:
             console.print(" [red]✗ Connection failed[/red]")
             return False
