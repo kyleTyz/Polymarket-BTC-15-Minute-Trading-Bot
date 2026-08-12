@@ -114,10 +114,18 @@ class NewsSocialDataSource:
             List of news articles
         """
         try:
+            import os
+            api_key = os.getenv("CRYPTOPANIC_API_KEY", "YOUR_CRYPTOPANIC_API_KEY")
+
+            # If the API key is unconfigured, completely bypass the external network request
+            if not api_key or api_key == "YOUR_CRYPTOPANIC_API_KEY":
+                logger.warning("CryptoPanic API key not configured - completely bypassing news fetch to eliminate latency")
+                return self._last_news
+
             # Note: CryptoPanic free tier requires API key
             # This is a placeholder - you'll need to sign up at cryptopanic.com
             params = {
-                "auth_token": "YOUR_CRYPTOPANIC_API_KEY",  # Get from cryptopanic.com
+                "auth_token": api_key,  # Loaded from environment
                 "filter": filter_,
                 "currencies": currencies,
                 "public": "true",
