@@ -2,6 +2,7 @@
 News and Social Media Data Source
 Aggregates sentiment and news related to BTC
 """
+import os
 import asyncio
 from datetime import datetime, timedelta
 from typing import Optional, List, Dict, Any
@@ -115,9 +116,14 @@ class NewsSocialDataSource:
         """
         try:
             # Note: CryptoPanic free tier requires API key
-            # This is a placeholder - you'll need to sign up at cryptopanic.com
+            # Check environment or placeholder to avoid wasted HTTP network calls & 403 Forbidden latency
+            api_key = os.getenv("CRYPTOPANIC_API_KEY", "YOUR_CRYPTOPANIC_API_KEY")
+            if not api_key or api_key == "YOUR_CRYPTOPANIC_API_KEY":
+                # Fast path: bypass network call when API key is unconfigured
+                return self._last_news
+
             params = {
-                "auth_token": "YOUR_CRYPTOPANIC_API_KEY",  # Get from cryptopanic.com
+                "auth_token": api_key,
                 "filter": filter_,
                 "currencies": currencies,
                 "public": "true",
