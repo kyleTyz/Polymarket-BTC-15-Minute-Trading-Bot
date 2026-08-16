@@ -34,22 +34,29 @@ class NewsSocialDataSource:
         
         logger.info("Initialized News/Social data source")
     
-    async def connect(self) -> bool:
+    async def connect(self, test_connection: bool = True) -> bool:
         """
         Connect to APIs.
         
+        Args:
+            test_connection: Whether to send a test ping request to verify connection.
+
         Returns:
             True if connection successful
         """
         try:
+            if self.session is not None and not self.session.is_closed:
+                return True
+
             self.session = httpx.AsyncClient(
                 timeout=30.0,
                 headers={"User-Agent": "PolymarketBot/1.0"}
             )
             
-            # Test connection with Fear & Greed Index (no API key needed)
-            response = await self.session.get(self.sentiment_api_url)
-            response.raise_for_status()
+            if test_connection:
+                # Test connection with Fear & Greed Index (no API key needed)
+                response = await self.session.get(self.sentiment_api_url)
+                response.raise_for_status()
             
             logger.info("✓ Connected to News/Social APIs")
             return True
@@ -60,8 +67,9 @@ class NewsSocialDataSource:
     
     async def disconnect(self) -> None:
         """Close connections."""
-        if self.session:
+        if self.session and not self.session.is_closed:
             await self.session.aclose()
+            self.session = None
             logger.info("Disconnected from News/Social APIs")
     
     async def get_fear_greed_index(self) -> Optional[Dict[str, Any]]:
