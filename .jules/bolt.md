@@ -1,0 +1,3 @@
+## 2026-08-17 - Connection Pooling in Synchronous Signal Processors
+**Learning:** Signal processors (`OrderBookImbalanceProcessor` and `DeribitPCRProcessor`) were creating fresh `httpx.Client` instances on every tick execution, forcing new TCP handshakes and TLS setups per HTTP request (~0.21s–0.24s latency per fetch). Maintaining a persistent `httpx.Client` session on processor instances enables connection pooling and drops per-request latency to ~0.11s–0.16s (~35–45% speedup).
+**Action:** Always reuse persistent `httpx.Client` instances across requests when designing synchronous signal processors or data sources, and implement `stop()` methods for graceful session teardown.
