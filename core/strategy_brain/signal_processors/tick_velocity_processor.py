@@ -89,24 +89,45 @@ class TickVelocityProcessor(BaseSignalProcessor):
         seconds_ago: float,
         now: datetime,
     ) -> Optional[float]:
-        """Find the tick price closest to `seconds_ago` seconds before now."""
-        target = now - timedelta(seconds=seconds_ago)
-        best = None
+        """
+        Find the tick price closest to `seconds_ago` seconds before now.
+
+        Bolt ⚡ Optimization:
+        - Converts target time to float timestamp once to avoid repeated timedelta creation.
+        - Uses float timestamp subtractions for fast distance evaluation.
+        - Exploits the chronological order of tick_buffer to break early once diff increases.
+        - Defers float conversion of price until the best tick is determined.
+        """
+        if not tick_buffer:
+            return None
+
+        if now.tzinfo is None:
+            now = now.replace(tzinfo=timezone.utc)
+        target_ts = now.timestamp() - seconds_ago
+
+        best_price = None
         best_diff = float('inf')
 
         for tick in tick_buffer:
             ts = tick['ts']
-            # Normalise timezone
-            if ts.tzinfo is None:
-                ts = ts.replace(tzinfo=timezone.utc)
-            diff = abs((ts - target).total_seconds())
+            if isinstance(ts, datetime):
+                if ts.tzinfo is None:
+                    ts = ts.replace(tzinfo=timezone.utc)
+                ts_val = ts.timestamp()
+            else:
+                ts_val = float(ts)
+
+            diff = abs(ts_val - target_ts)
             if diff < best_diff:
                 best_diff = diff
-                best = float(tick['price'])
+                best_price = tick['price']
+            elif diff > best_diff:
+                # tick_buffer is chronologically sorted, so diff will only increase after passing the minimum
+                break
 
         # Only return if within ±15s of target
-        if best_diff <= 15:
-            return best
+        if best_diff <= 15 and best_price is not None:
+            return float(best_price)
         return None
 
     def process(
