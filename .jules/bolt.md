@@ -1,0 +1,3 @@
+## 2026-08-20 - Fast Timestamp Distance Lookups in Chronological Buffers
+**Learning:** In tick velocity and rolling window signal processors, iterating through chronological tick buffers with `datetime - timedelta` and `.total_seconds()` creates heavy `timedelta` object allocation overhead per tick. Converting target datetime to a float timestamp (`now.timestamp()`) once and using `abs(ts_val - target_ts)` allows terminating the search early (`break`) as soon as distance increases on sorted buffers.
+**Action:** Always leverage float POSIX timestamps and early loop exits when finding nearest historical prices in chronologically sorted buffers.
