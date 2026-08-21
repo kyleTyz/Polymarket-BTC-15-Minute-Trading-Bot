@@ -43,26 +43,30 @@ class CoinbaseDataSource:
         
         logger.info(f"Initialized Coinbase data source for {product_id}")
     
-    async def connect(self) -> bool:
+    async def connect(self, test_connection: bool = True) -> bool:
         """
-        Connect to Coinbase API.
+        Connect to Coinbase API with persistent connection pooling.
         
+        Args:
+            test_connection: Whether to perform a test connection request.
         Returns:
             True if connection successful
         """
         try:
-            self.session = httpx.AsyncClient(
-                base_url=self.base_url,
-                timeout=30.0,
-                headers={
-                    "User-Agent": "PolymarketBot/1.0",
-                    "Accept": "application/json",
-                }
-            )
+            if self.session is None or self.session.is_closed:
+                self.session = httpx.AsyncClient(
+                    base_url=self.base_url,
+                    timeout=10.0,
+                    headers={
+                        "User-Agent": "PolymarketBot/1.0",
+                        "Accept": "application/json",
+                    }
+                )
             
-            # Test connection
-            response = await self.session.get(f"/products/{self.product_id}")
-            response.raise_for_status()
+            if test_connection:
+                # Test connection
+                response = await self.session.get(f"/products/{self.product_id}")
+                response.raise_for_status()
             
             logger.info("✓ Connected to Coinbase API")
             return True

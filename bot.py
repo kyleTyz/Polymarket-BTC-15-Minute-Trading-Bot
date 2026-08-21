@@ -808,39 +808,48 @@ class IntegratedBTCStrategy(Strategy):
             "yes_token_id": self._yes_token_id,
         }
 
-        # --- Real sentiment: Fear & Greed Index via NewsSocialDataSource ---
-        try:
-            from data_sources.news_social.adapter import NewsSocialDataSource
-            news_source = NewsSocialDataSource()
-            await news_source.connect()
-            fg = await news_source.get_fear_greed_index()
-            await news_source.disconnect()
-            if fg and "value" in fg:
-                metadata["sentiment_score"] = float(fg["value"])
-                metadata["sentiment_classification"] = fg.get("classification", "")
-                logger.info(
-                    f"Fear & Greed: {metadata['sentiment_score']:.0f} "
-                    f"({metadata['sentiment_classification']})"
-                )
-            else:
-                logger.warning("Fear & Greed fetch returned no data — sentiment processor skipped")
-        except Exception as e:
-            logger.warning(f"Could not fetch Fear & Greed index: {e} — sentiment processor skipped")
+        # --- Fetch Fear & Greed Index and Coinbase Spot Price concurrently with connection pooling ---
+        from data_sources.news_social.adapter import get_news_social_source
+        from data_sources.coinbase.adapter import get_coinbase_source
 
-        # --- Real spot price: Coinbase BTC-USD REST API ---
-        try:
-            from data_sources.coinbase.adapter import CoinbaseDataSource
-            coinbase = CoinbaseDataSource()
-            await coinbase.connect()
-            spot = await coinbase.get_current_price()
-            await coinbase.disconnect()
-            if spot:
-                metadata["spot_price"] = float(spot)
-                logger.info(f"Coinbase spot price: ${float(spot):,.2f}")
-            else:
-                logger.warning("Coinbase price fetch returned None — divergence processor skipped")
-        except Exception as e:
-            logger.warning(f"Could not fetch Coinbase spot price: {e} — divergence processor skipped")
+        async def _fetch_fear_greed():
+            try:
+                news_source = get_news_social_source()
+                await news_source.connect(test_connection=False)
+                return await news_source.get_fear_greed_index()
+            except Exception as e:
+                logger.warning(f"Could not fetch Fear & Greed index: {e} — sentiment processor skipped")
+                return None
+
+        async def _fetch_coinbase_spot():
+            try:
+                coinbase = get_coinbase_source()
+                await coinbase.connect(test_connection=False)
+                return await coinbase.get_current_price()
+            except Exception as e:
+                logger.warning(f"Could not fetch Coinbase spot price: {e} — divergence processor skipped")
+                return None
+
+        fg, spot = await asyncio.gather(_fetch_fear_greed(), _fetch_coinbase_spot(), return_exceptions=True)
+
+        if isinstance(fg, dict) and fg and "value" in fg:
+            metadata["sentiment_score"] = float(fg["value"])
+            metadata["sentiment_classification"] = fg.get("classification", "")
+            logger.info(
+                f"Fear & Greed: {metadata['sentiment_score']:.0f} "
+                f"({metadata['sentiment_classification']})"
+            )
+        else:
+            logger.warning("Fear & Greed fetch returned no data — sentiment processor skipped")
+
+        if isinstance(spot, Decimal) and spot:
+            metadata["spot_price"] = float(spot)
+            logger.info(f"Coinbase spot price: ${float(spot):,.2f}")
+        elif not isinstance(spot, Exception) and spot is not None:
+            metadata["spot_price"] = float(spot)
+            logger.info(f"Coinbase spot price: ${float(spot):,.2f}")
+        else:
+            logger.warning("Coinbase price fetch returned None — divergence processor skipped")
 
         logger.info(
             f"Market context — deviation={deviation:.2%}, "
