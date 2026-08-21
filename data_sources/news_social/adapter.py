@@ -34,22 +34,26 @@ class NewsSocialDataSource:
         
         logger.info("Initialized News/Social data source")
     
-    async def connect(self) -> bool:
+    async def connect(self, test_connection: bool = True) -> bool:
         """
-        Connect to APIs.
+        Connect to APIs with persistent connection pooling.
         
+        Args:
+            test_connection: Whether to perform a test connection request.
         Returns:
             True if connection successful
         """
         try:
-            self.session = httpx.AsyncClient(
-                timeout=30.0,
-                headers={"User-Agent": "PolymarketBot/1.0"}
-            )
-            
-            # Test connection with Fear & Greed Index (no API key needed)
-            response = await self.session.get(self.sentiment_api_url)
-            response.raise_for_status()
+            if self.session is None or self.session.is_closed:
+                self.session = httpx.AsyncClient(
+                    timeout=10.0,
+                    headers={"User-Agent": "PolymarketBot/1.0"}
+                )
+
+            if test_connection:
+                # Test connection with Fear & Greed Index (no API key needed)
+                response = await self.session.get(self.sentiment_api_url)
+                response.raise_for_status()
             
             logger.info("✓ Connected to News/Social APIs")
             return True
