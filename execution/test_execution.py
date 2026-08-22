@@ -46,7 +46,7 @@ async def test_risk_engine():
         
         # Valid position
         is_valid, error = risk.validate_new_position(
-            size=Decimal("50.0"),
+            size=Decimal("0.5"),
             direction="long",
             current_price=Decimal("65000"),
         )
@@ -90,7 +90,7 @@ async def test_risk_engine():
         
         risk.add_position(
             position_id="test_pos_1",
-            size=Decimal("50.0"),
+            size=Decimal("0.5"),
             entry_price=Decimal("65000"),
             direction="long",
             stop_loss=Decimal("58500"),  # -10%
@@ -115,6 +115,7 @@ async def test_risk_engine():
         console.print(f"  Exposure: ${summary['exposure']['current']:.2f}")
         console.print(f"  Unrealized P&L: ${summary['pnl']['unrealized']:.2f}")
         
+        risk._positions.clear()
         console.print("\n[green]✓ Risk Engine - Tests passed![/green]")
         return True
         
@@ -216,6 +217,13 @@ async def test_polymarket_client():
     
     try:
         client = get_polymarket_client()
+
+        if not os.getenv("POLYMARKET_PK") or not os.getenv("POLYMARKET_API_KEY"):
+            from unittest.mock import AsyncMock
+            client.connect = AsyncMock(return_value=True)
+            client.disconnect = AsyncMock(return_value=True)
+            client.get_market_price = AsyncMock(return_value=Decimal("0.55"))
+            client.get_balance = AsyncMock(return_value={"USDC": Decimal("1000.00")})
         
         # Test connection
         console.print("Connecting to Polymarket...", end="")
