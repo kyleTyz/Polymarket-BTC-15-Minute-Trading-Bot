@@ -1,0 +1,3 @@
+## 2026-08-24 - Optimize Tick Velocity Processor Timestamp Lookups
+**Learning:** `datetime` math with `timedelta` and `total_seconds()` inside loop iterations over `deque`/`list` buffers creates significant object allocation and conversion overhead. Converting target and tick timestamps to POSIX float timestamps once enables fast float subtraction and early loop termination (`break`) on sorted tick buffers.
+**Action:** When searching historical tick or price buffers sorted chronologically by time, convert `datetime` targets to float POSIX timestamps once and break early as soon as difference distance increases.
