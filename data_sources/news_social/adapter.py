@@ -2,8 +2,8 @@
 News and Social Media Data Source
 Aggregates sentiment and news related to BTC
 """
-import asyncio
-from datetime import datetime, timedelta
+import os
+from datetime import datetime
 from typing import Optional, List, Dict, Any
 import httpx
 from loguru import logger
@@ -113,11 +113,15 @@ class NewsSocialDataSource:
         Returns:
             List of news articles
         """
+        # Check if CryptoPanic API key is configured before making external HTTP request
+        api_key = os.getenv("CRYPTOPANIC_API_KEY", "").strip()
+        if not api_key or api_key == "YOUR_CRYPTOPANIC_API_KEY":
+            logger.debug("CryptoPanic API key not configured - skipping news request")
+            return self._last_news
+
         try:
-            # Note: CryptoPanic free tier requires API key
-            # This is a placeholder - you'll need to sign up at cryptopanic.com
             params = {
-                "auth_token": "YOUR_CRYPTOPANIC_API_KEY",  # Get from cryptopanic.com
+                "auth_token": api_key,
                 "filter": filter_,
                 "currencies": currencies,
                 "public": "true",
@@ -219,7 +223,7 @@ class NewsSocialDataSource:
         try:
             sentiment = await self.get_fear_greed_index()
             return sentiment is not None
-        except:
+        except Exception:
             return False
 
 
