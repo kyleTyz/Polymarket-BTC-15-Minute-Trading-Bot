@@ -94,18 +94,34 @@ class DeribitPCRProcessor(BaseSignalProcessor):
         """Return a synchronous httpx client (safe inside NautilusTrader's event loop)."""
         return httpx.Client(timeout=8.0)
 
-    def _parse_dte(self, instrument_name: str) -> Optional[int]:
+    def _parse_dte(
+        self,
+        instrument_name: str,
+        now: Optional[datetime] = None,
+        expiry_cache: Optional[Dict[str, datetime]] = None,
+    ) -> Optional[int]:
         """
         Parse days to expiry from Deribit instrument name.
         Format: BTC-20FEB26-95000-P  (BTC-DDMMMYY-STRIKE-TYPE)
+
+        Optimized: accepts optional `now` timestamp and `expiry_cache` dict to avoid
+        repeated datetime allocations and string parsing across hundreds of contracts.
         """
         try:
             parts = instrument_name.split("-")
             if len(parts) < 3:
                 return None
             expiry_str = parts[1]   # e.g. "20FEB26"
-            expiry_dt = datetime.strptime(expiry_str, "%d%b%y").replace(tzinfo=timezone.utc)
-            now = datetime.now(timezone.utc)
+            if expiry_cache is not None and expiry_str in expiry_cache:
+                expiry_dt = expiry_cache[expiry_str]
+            else:
+                expiry_dt = datetime.strptime(expiry_str, "%d%b%y").replace(tzinfo=timezone.utc)
+                if expiry_cache is not None:
+                    expiry_cache[expiry_str] = expiry_dt
+
+            if now is None:
+                now = datetime.now(timezone.utc)
+
             dte = (expiry_dt - now).days
             return max(0, dte)
         except Exception:
@@ -132,6 +148,10 @@ class DeribitPCRProcessor(BaseSignalProcessor):
             short_put_oi = 0.0
             short_call_oi = 0.0
 
+            # Performance optimization: precompute now and batch-cache parsed expiry datetimes
+            now = datetime.now(timezone.utc)
+            expiry_cache: Dict[str, datetime] = {}
+
             for item in summaries:
                 name = item.get("instrument_name", "")
                 oi = float(item.get("open_interest", 0))
@@ -148,7 +168,7 @@ class DeribitPCRProcessor(BaseSignalProcessor):
                     call_oi += oi
 
                 # Short-dated options
-                dte = self._parse_dte(name)
+                dte = self._parse_dte(name, now=now, expiry_cache=expiry_cache)
                 if dte is not None and dte <= self.max_days_to_expiry:
                     if is_put:
                         short_put_oi += oi
