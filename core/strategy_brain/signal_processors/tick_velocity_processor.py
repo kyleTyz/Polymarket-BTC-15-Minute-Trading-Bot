@@ -90,23 +90,27 @@ class TickVelocityProcessor(BaseSignalProcessor):
         now: datetime,
     ) -> Optional[float]:
         """Find the tick price closest to `seconds_ago` seconds before now."""
-        target = now - timedelta(seconds=seconds_ago)
-        best = None
+        # Pre-compute target POSIX timestamp upfront
+        target_ts = (now.replace(tzinfo=timezone.utc) if now.tzinfo is None else now).timestamp() - seconds_ago
+        best_price = None
         best_diff = float('inf')
 
-        for tick in tick_buffer:
+        # Traverse backwards since tick_buffer is chronologically ordered (oldest to newest)
+        for tick in reversed(tick_buffer):
             ts = tick['ts']
-            # Normalise timezone
-            if ts.tzinfo is None:
-                ts = ts.replace(tzinfo=timezone.utc)
-            diff = abs((ts - target).total_seconds())
+            tick_ts = ts.timestamp() if ts.tzinfo is not None else ts.replace(tzinfo=timezone.utc).timestamp()
+            diff = abs(tick_ts - target_ts)
             if diff < best_diff:
                 best_diff = diff
-                best = float(tick['price'])
+                best_price = tick['price']
+            elif diff > best_diff:
+                # Chronological buffer: once distance to target_ts increases,
+                # we've passed the closest tick and can exit early.
+                break
 
         # Only return if within ±15s of target
-        if best_diff <= 15:
-            return best
+        if best_diff <= 15 and best_price is not None:
+            return float(best_price)
         return None
 
     def process(
