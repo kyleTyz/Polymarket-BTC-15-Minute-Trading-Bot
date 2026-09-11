@@ -94,7 +94,7 @@ class DeribitPCRProcessor(BaseSignalProcessor):
         """Return a synchronous httpx client (safe inside NautilusTrader's event loop)."""
         return httpx.Client(timeout=8.0)
 
-    def _parse_dte(self, instrument_name: str) -> Optional[int]:
+    def _parse_dte(self, instrument_name: str, now: Optional[datetime] = None) -> Optional[int]:
         """
         Parse days to expiry from Deribit instrument name.
         Format: BTC-20FEB26-95000-P  (BTC-DDMMMYY-STRIKE-TYPE)
@@ -105,7 +105,8 @@ class DeribitPCRProcessor(BaseSignalProcessor):
                 return None
             expiry_str = parts[1]   # e.g. "20FEB26"
             expiry_dt = datetime.strptime(expiry_str, "%d%b%y").replace(tzinfo=timezone.utc)
-            now = datetime.now(timezone.utc)
+            if now is None:
+                now = datetime.now(timezone.utc)
             dte = (expiry_dt - now).days
             return max(0, dte)
         except Exception:
@@ -132,6 +133,12 @@ class DeribitPCRProcessor(BaseSignalProcessor):
             short_put_oi = 0.0
             short_call_oi = 0.0
 
+            # Bolt ⚡ Performance Optimization:
+            # Evaluate `now` once per batch and cache DTE for unique expiry date strings
+            # to avoid executing expensive `strptime` hundreds of times per fetch.
+            now = datetime.now(timezone.utc)
+            expiry_cache: Dict[str, Optional[int]] = {}
+
             for item in summaries:
                 name = item.get("instrument_name", "")
                 oi = float(item.get("open_interest", 0))
@@ -147,13 +154,18 @@ class DeribitPCRProcessor(BaseSignalProcessor):
                 elif is_call:
                     call_oi += oi
 
-                # Short-dated options
-                dte = self._parse_dte(name)
-                if dte is not None and dte <= self.max_days_to_expiry:
-                    if is_put:
-                        short_put_oi += oi
-                    elif is_call:
-                        short_call_oi += oi
+                # Short-dated options (cached DTE lookup)
+                parts = name.split("-")
+                if len(parts) >= 3:
+                    expiry_str = parts[1]
+                    if expiry_str not in expiry_cache:
+                        expiry_cache[expiry_str] = self._parse_dte(name, now)
+                    dte = expiry_cache[expiry_str]
+                    if dte is not None and dte <= self.max_days_to_expiry:
+                        if is_put:
+                            short_put_oi += oi
+                        elif is_call:
+                            short_call_oi += oi
 
             # Overall PCR
             overall_pcr = put_oi / call_oi if call_oi > 0 else 1.0

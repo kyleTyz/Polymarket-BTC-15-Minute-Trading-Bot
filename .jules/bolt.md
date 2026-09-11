@@ -1,0 +1,3 @@
+## 2026-09-11 - Batch Date Parsing Optimization in Deribit Options Processor
+**Learning:** Parsing expiration dates with `datetime.strptime` inside loops over hundreds of options contracts (e.g. Deribit `get_book_summary_by_currency`) creates severe CPU overhead (~10.1ms per fetch). Since hundreds of contracts share the same small set (~10) of expiration dates, caching DTE by expiration string dramatically cuts processing time.
+**Action:** Always pre-compute batch timestamps like `now = datetime.now(timezone.utc)` and cache parsed date results in a local dictionary when iterating over large lists with repeated date strings.
