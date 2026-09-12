@@ -1,0 +1,3 @@
+## 2026-09-12 - Reverse Search Optimization for Sorted Buffer Lookups
+**Learning:** In tick-based or time-series lookup functions over chronologically sorted buffers (e.g. `tick_buffer`), searching forward from index 0 wastes time evaluating older elements far away from the target time. Pre-computing target POSIX timestamps as floats upfront and iterating backwards (`reversed(tick_buffer)`) allows early termination (`break`) as soon as timestamp distance begins to increase, eliminating unnecessary loop iterations and expensive `datetime`/`timedelta` object creations.
+**Action:** Always pre-compute POSIX target timestamps and reverse-traverse chronologically ordered time-series buffers for target time lookups.
